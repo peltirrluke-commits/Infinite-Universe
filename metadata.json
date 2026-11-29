@@ -1,0 +1,6 @@
+{
+  "name": "AetherForge",
+  "description": "Scientific AI infinite crafting game starting from the Big Bang—combining 2 or 3 elements across energy conditions into multi-product discoveries ranked from Common to Unique.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,702 @@
+package com.example
+
+import com.example.data.OfflineReactionEngine
+import com.example.model.BureauDossierEvaluator
+import com.example.model.CodexOrganizer
+import com.example.model.CombineMode
+import com.example.model.CornerAnchor
+import com.example.model.CosmicEpoch
+import com.example.model.CosmicProgressionEvaluator
+import com.example.model.CraftRecipe
+import com.example.model.CrucibleVisualAura
+import com.example.model.DiscoveredElement
+import com.example.model.EnrichedElement
+import com.example.model.EvolutionMetrics
+import com.example.model.ExperimenterClass
+import com.example.model.ForgeChamber
+import com.example.model.ForgeCondition
+import com.example.model.ForgeIds
+import com.example.model.ForgeWorlds
+import com.example.model.GlobalElementStat
+import com.example.model.RarityTier
+import com.example.model.ReactionDirection
+import com.example.model.ScaleTier
+import com.example.model.TimelineNode
+import com.google.firebase.Timestamp
+import kotlinx.coroutines.flow.first
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ForgeModelsTest {
+
+    @Test
+    fun slugify_normalizesFormulasAndSymbols() {
+        assertEquals("h2o", ForgeIds.slugify("H₂O"))
+        assertEquals("lead_206", ForgeIds.slugify("Lead-206!"))
+        assertTrue(ForgeIds.slugify("   ").startsWith("el_"))
+    }
+
+    @Test
+    fun buildComboKey_isOrderIndependentChamberAndWorldScoped() {
+        val k1 = ForgeIds.buildComboKey(listOf("Proton", "Electron", "Neutron"), ForgeCondition.STELLAR_HEAT)
+        val k2 = ForgeIds.buildComboKey(listOf("Electron", "Neutron", "Proton"), ForgeCondition.STELLAR_HEAT)
+        val k3 = ForgeIds.buildComboKey(listOf("Electron", "Neutron", "Proton"), ForgeCondition.CRYO)
+
+        assertEquals(k1, k2)
+        assertNotEquals(k1, k3)
+        assertTrue(k1.matches(Regex("^[a-zA-Z0-9_\\-]+$")))
+
+        val civTerra = ForgeIds.buildComboKey(
+            slugs = listOf("human", "water"),
+            condition = ForgeCondition.AMBIENT,
+            chamber = ForgeChamber.CIVILIZATION,
+            activeWorldSlug = "primordial_terra"
+        )
+        val civOcean = ForgeIds.buildComboKey(
+            slugs = listOf("human", "water"),
+            condition = ForgeCondition.AMBIENT,
+            chamber = ForgeChamber.CIVILIZATION,
+            activeWorldSlug = "ocean_world"
+        )
+        assertNotEquals(civTerra, civOcean)
+    }
+
+    @Test
+    fun rarityTier_categorizesCommonThroughUniqueOnlyYou() {
+        val uniqueStat = GlobalElementStat(slug = "x", discoveryCount = 1L, firstDiscovererUid = "u1")
+        assertEquals(RarityTier.UNIQUE, RarityTier.fromGlobalStat(uniqueStat, "u1"))
+
+        val mythicStat = GlobalElementStat(slug = "x", discoveryCount = 3L, firstDiscovererUid = "u2")
+        assertEquals(RarityTier.MYTHIC, RarityTier.fromGlobalStat(mythicStat, "u1"))
+
+        val rareStat = GlobalElementStat(slug = "x", discoveryCount = 12L, firstDiscovererUid = "u2")
+        assertEquals(RarityTier.RARE, RarityTier.fromGlobalStat(rareStat, "u1"))
+
+        val uncommonStat = GlobalElementStat(slug = "x", discoveryCount = 45L, firstDiscovererUid = "u2")
+        assertEquals(RarityTier.UNCOMMON, RarityTier.fromGlobalStat(uncommonStat, "u1"))
+
+        val commonStat = GlobalElementStat(slug = "x", discoveryCount = 250L, firstDiscovererUid = "u2")
+        assertEquals(RarityTier.COMMON, RarityTier.fromGlobalStat(commonStat, "u1"))
+    }
+
+    @Test
+    fun worldTagsAndInterplanetaryCheckpoint_unlockCorrectly() {
+        val tags = ForgeWorlds.withWorldTag(listOf("civilization", "city", "dome"), "ocean_world")
+        val taggedElement = DiscoveredElement(slug = "hydro_dome", name = "Hydro Dome", tags = tags)
+        assertEquals("ocean_world", ForgeWorlds.extractWorldTag(taggedElement))
+
+        val lockedList = listOf(
+            EnrichedElement(
+                DiscoveredElement(slug = "ocean_world", name = "Ocean World", scaleTier = ScaleTier.PLANET.id),
+                null,
+                RarityTier.COMMON
+            )
+        )
+        assertFalse(ForgeWorlds.evaluateCheckpoint(lockedList).unlocked)
+
+        val unlockedViaTech = lockedList + EnrichedElement(
+            DiscoveredElement(slug = "orbital_spaceflight", name = "Orbital Spaceflight", scaleTier = ScaleTier.CIVILIZATION.id),
+            null,
+            RarityTier.RARE
+        )
+        assertTrue(ForgeWorlds.evaluateCheckpoint(unlockedViaTech).unlocked)
+    }
+
+    @Test
+    fun offlineReactions_supportAllChambersMovementKmAndBreath() {
+        assertEquals(listOf("atoms", "energy", "void", "matter"), CornerAnchor.entries.map { it.id })
+
+        val plasma = OfflineReactionEngine.synthesizeOffline(
+            reactants = listOf(CornerAnchor.ATOMS.toDiscoveredElement(), CornerAnchor.ENERGY.toDiscoveredElement()),
+            condition = ForgeCondition.STELLAR_HEAT
+        )
+        assertEquals("Plasma", plasma.primary.name)
+        assertEquals(ReactionDirection.ASCEND, plasma.reactionDirection)
+
+        val breath = OfflineReactionEngine.synthesizeOffline(
+            reactants = listOf(
+                DiscoveredElement(slug = "human", name = "Human", scaleTier = ScaleTier.LIFE_TECH.id),
+                DiscoveredElement(slug = "oxygen", name = "Oxygen", scaleTier = ScaleTier.ATOM.id)
+            ),
+            condition = ForgeCondition.AMBIENT,
+            chamber = ForgeChamber.CONSCIOUSNESS
+        )
+        assertEquals("Breath", breath.primary.name)
+        assertEquals(ScaleTier.CONSCIOUSNESS, breath.primary.scaleTier)
+
+        val walking = OfflineReactionEngine.synthesizeOffline(
+            reactants = listOf(
+                DiscoveredElement(slug = "human", name = "Human", scaleTier = ScaleTier.LIFE_TECH.id),
+                DiscoveredElement(slug = "road", name = "Road", scaleTier = ScaleTier.MATERIAL.id)
+            ),
+            condition = ForgeCondition.AMBIENT,
+            chamber = ForgeChamber.MOVEMENT
+        )
+        assertEquals("Walking", walking.primary.name)
+        assertEquals("Kilometer", walking.byproducts.first().name)
+        assertTrue(walking.primary.tags.contains("km"))
+
+        val oceanPlanet = OfflineReactionEngine.synthesizeOffline(
+            reactants = listOf(CornerAnchor.ATOMS.toDiscoveredElement(), CornerAnchor.MATTER.toDiscoveredElement()),
+            condition = ForgeCondition.AMBIENT,
+            chamber = ForgeChamber.COSMOS
+        )
+        assertEquals("Ocean World", oceanPlanet.primary.name)
+        assertEquals(ScaleTier.PLANET, oceanPlanet.primary.scaleTier)
+
+        val paradoxDecay = OfflineReactionEngine.synthesizeOffline(
+            reactants = listOf(CornerAnchor.ATOMS.toDiscoveredElement(), CornerAnchor.VOID.toDiscoveredElement()),
+            condition = ForgeCondition.QUANTUM_CHAOS,
+            chamber = ForgeChamber.PARADOX
+        )
+        assertEquals(ReactionDirection.DECAY, paradoxDecay.reactionDirection)
+    }
+
+    @Test
+    fun codexOrganizer_indexesChronologicallyUnlocksChaptersAndExtractsTopics() {
+        val starter = EnrichedElement(
+            DiscoveredElement(
+                slug = "atoms",
+                name = "Atoms",
+                scaleTier = ScaleTier.ATOM.id,
+                starter = true,
+                tags = listOf("base", "atom"),
+                discoveredAt = Timestamp(10L, 0)
+            ),
+            null,
+            RarityTier.COMMON
+        )
+        val plasma = EnrichedElement(
+            DiscoveredElement(
+                slug = "plasma",
+                name = "Plasma",
+                scaleTier = ScaleTier.MATERIAL.id,
+                tags = listOf("fusion", "stellar_heat", "world:primordial_terra"),
+                discoveredAt = Timestamp(20L, 0)
+            ),
+            null,
+            RarityTier.UNCOMMON
+        )
+        val breath = EnrichedElement(
+            DiscoveredElement(
+                slug = "breath",
+                name = "Breath",
+                scaleTier = ScaleTier.CONSCIOUSNESS.id,
+                tags = listOf("vitality", "fusion"),
+                discoveredAt = Timestamp(30L, 0)
+            ),
+            null,
+            RarityTier.RARE
+        )
+
+        val items = listOf(breath, plasma, starter)
+
+        val oldestFirst = CodexOrganizer.indexChronologically(items, newestFirst = false)
+        assertEquals(listOf(1, 2, 3), oldestFirst.map { it.discoveryNumber })
+        assertEquals(listOf("atoms", "plasma", "breath"), oldestFirst.map { it.item.element.slug })
+
+        val newestFirst = CodexOrganizer.indexChronologically(items, newestFirst = true)
+        assertEquals(listOf(3, 2, 1), newestFirst.map { it.discoveryNumber })
+        assertEquals(listOf("breath", "plasma", "atoms"), newestFirst.map { it.item.element.slug })
+
+        val chapters = CodexOrganizer.buildChapters(items)
+        assertTrue(chapters.first { it.scale == ScaleTier.ATOM }.unlocked)
+        assertTrue(chapters.first { it.scale == ScaleTier.MATERIAL }.unlocked)
+        assertTrue(chapters.first { it.scale == ScaleTier.CONSCIOUSNESS }.unlocked)
+        assertFalse(chapters.first { it.scale == ScaleTier.COSMIC }.unlocked)
+
+        val topics = CodexOrganizer.extractDynamicTopics(items)
+        assertEquals("fusion" to 2, topics.first())
+        assertTrue(topics.any { it.first == "vitality" && it.second == 1 })
+        assertFalse(topics.any { it.first == "base" || it.first.startsWith("world:") })
+    }
+
+    @Test
+    fun evolutionMetrics_evaluatesKardashevWallEasterEggsAndRelicUpgrades() {
+        val lead = EnrichedElement(
+            DiscoveredElement(
+                slug = "lead",
+                name = "Lead",
+                scaleTier = ScaleTier.ATOM.id,
+                reactionDirection = ReactionDirection.DECAY.id,
+                tags = listOf("decay"),
+                discoveredAt = Timestamp(10L, 0)
+            ),
+            null,
+            RarityTier.UNCOMMON
+        )
+        val walking = EnrichedElement(
+            DiscoveredElement(
+                slug = "walking",
+                name = "Walking",
+                scaleTier = ScaleTier.LIFE_TECH.id,
+                tags = listOf("movement", "km"),
+                discoveredAt = Timestamp(20L, 0)
+            ),
+            null,
+            RarityTier.COMMON
+        )
+        val star = EnrichedElement(
+            DiscoveredElement(
+                slug = "star",
+                name = "Star",
+                scaleTier = ScaleTier.COSMIC.id,
+                tags = listOf("stellar", "fusion"),
+                discoveredAt = Timestamp(30L, 0)
+            ),
+            null,
+            RarityTier.RARE
+        )
+
+        val items = listOf(lead, walking, star)
+        val recipes = listOf(
+            CraftRecipe(
+                comboKey = "a__b__ambient",
+                reactionDirection = ReactionDirection.DECAY.id
+            )
+        )
+
+        val eval = EvolutionMetrics.evaluateEvolution(items, recipes)
+        assertTrue(eval.aggregateKardashev > 0.25f)
+        assertTrue(eval.latestKardashev > eval.aggregateKardashev)
+        assertTrue(eval.passedMarks.any { it.id == "fire" })
+
+        val achievements = EvolutionMetrics.evaluateAchievements(items, recipes, eval)
+        val curieAch = achievements.first { it.id == "curie_decay" }
+        val leadEgg = achievements.first { it.id == "egg_alchemist_lead" }
+        assertTrue(curieAch.unlocked)
+        assertTrue(leadEgg.isEasterEgg && leadEgg.unlocked)
+
+        val relicUpgrade = OfflineReactionEngine.synthesizeOffline(
+            reactants = listOf(walking.element, curieAch.toRelicElement()),
+            condition = ForgeCondition.AMBIENT
+        )
+        assertTrue(relicUpgrade.primary.tags.contains("upgrade"))
+        assertTrue(relicUpgrade.primary.name.contains("Isotope"))
+    }
+
+    @Test
+    fun bureauDossierAndTimeline_weaveDiscoveriesRanksAurasAndDynamicFeats() {
+        val walk1 = EnrichedElement(
+            DiscoveredElement(
+                slug = "walking",
+                name = "Walking",
+                scaleTier = ScaleTier.LIFE_TECH.id,
+                tags = listOf("movement", "km"),
+                discoveredAt = Timestamp(10L, 0)
+            ),
+            null,
+            RarityTier.COMMON
+        )
+        val km = EnrichedElement(
+            DiscoveredElement(
+                slug = "kilometer",
+                name = "Kilometer",
+                scaleTier = ScaleTier.CIVILIZATION.id,
+                tags = listOf("movement", "km"),
+                discoveredAt = Timestamp(20L, 0)
+            ),
+            null,
+            RarityTier.UNCOMMON
+        )
+        val star = EnrichedElement(
+            DiscoveredElement(
+                slug = "star",
+                name = "Star",
+                scaleTier = ScaleTier.COSMIC.id,
+                tags = listOf("stellar", "fusion"),
+                discoveredAt = Timestamp(30L, 0)
+            ),
+            null,
+            RarityTier.RARE
+        )
+
+        val elements = listOf(walk1, km, star)
+        val recipes = listOf(CraftRecipe(comboKey = "human__road__ambient__movement"))
+        val eval = EvolutionMetrics.evaluateEvolution(elements, recipes, star)
+        val baseAch = EvolutionMetrics.evaluateAchievements(elements, recipes, eval)
+
+        val dyn = OfflineReactionEngine.synthesizeOfflineDynamicAchievement(
+            reactants = listOf(walk1.element, star.element),
+            resultElement = km.element,
+            chamber = ForgeChamber.MOVEMENT,
+            condition = ForgeCondition.HIGH_PRESSURE,
+            comboKey = "walking__star__high_pressure__movement",
+            universeSeed = 4242L,
+            existingTitles = emptySet()
+        )
+        assertTrue(dyn != null && dyn.relicName.isNotBlank())
+
+        val rank = BureauDossierEvaluator.evaluateClearanceRank(
+            elements = elements,
+            recipes = recipes,
+            achievements = baseAch,
+            dynamicAchievements = listOfNotNull(dyn),
+            kardashev = eval
+        )
+        assertTrue(rank.level >= 2)
+        assertEquals(ExperimenterClass.RELATIVISTIC_KINEMATICIST, rank.experimenterClass)
+
+        val unlockedEggs = baseAch.filter { it.isEasterEgg && it.unlocked }.map { it.id }.toSet()
+        assertTrue(unlockedEggs.contains("egg_marathon_km"))
+        assertTrue(CrucibleVisualAura.GOLDEN_CASCADE.isUnlocked(rank.level, unlockedEggs))
+
+        val entries = BureauDossierEvaluator.evaluateDossierEntries(rank, baseAch, 4242L)
+        assertTrue(entries.first { it.id == "memo_01" }.declassified)
+        assertTrue(entries.first { it.id == "memo_04" }.declassified)
+        assertFalse(entries.first { it.id == "memo_05" }.declassified)
+
+        val indexed = CodexOrganizer.indexChronologically(elements, newestFirst = false)
+        val timelineAsc = BureauDossierEvaluator.buildInterleavedTimeline(indexed, eval, newestFirst = false)
+        val timelineDesc = BureauDossierEvaluator.buildInterleavedTimeline(indexed, eval, newestFirst = true)
+
+        assertTrue(timelineAsc.any { it is TimelineNode.DiscoveryNode })
+        assertTrue(timelineAsc.any { it is TimelineNode.HistoricalMarkNode })
+        assertEquals(timelineAsc.size, timelineDesc.size)
+        assertEquals(timelineAsc.first().key, timelineDesc.last().key)
+    }
+
+    @Test
+    fun cosmicProgression_gatesPlanetaryCivWithDualCountAndRarityQuotas() {
+        fun el(
+            slug: String,
+            name: String,
+            scale: ScaleTier,
+            rarity: RarityTier = RarityTier.UNCOMMON,
+            tags: List<String> = emptyList()
+        ) = EnrichedElement(
+            DiscoveredElement(slug = slug, name = name, scaleTier = scale.id, tags = tags),
+            null,
+            rarity
+        )
+
+        // Common-only spam (even 5 items) stays locked in Epoch I because Rarity Gate requires 1+ Uncommon+
+        val commonSpam = (1..5).map { idx ->
+            el("common_$idx", "Common $idx", ScaleTier.ATOM, rarity = RarityTier.COMMON)
+        }
+        val commonSnap = CosmicProgressionEvaluator.evaluate(commonSpam, emptyList())
+        assertEquals(CosmicEpoch.PRIMORDIAL_MATTER, commonSnap.currentEpoch)
+        assertEquals(2, commonSnap.maxSlots)
+        assertEquals(0, commonSnap.uncommonPlusCount)
+
+        // Epoch II: 4+ items AND 1+ Uncommon+ unlocks 3 Slots & Planets
+        val epoch2Items = listOf(
+            el("hydrogen", "Hydrogen", ScaleTier.ATOM, RarityTier.COMMON),
+            el("oxygen", "Oxygen", ScaleTier.ATOM, RarityTier.COMMON),
+            el("carbon", "Carbon", ScaleTier.ATOM, RarityTier.UNCOMMON),
+            el("star", "Star", ScaleTier.COSMIC, RarityTier.UNCOMMON),
+            el("dark_matter", "Dark Matter", ScaleTier.COSMIC, RarityTier.UNCOMMON),
+            el("plasma", "Plasma", ScaleTier.MATERIAL, RarityTier.COMMON)
+        )
+        val snap2 = CosmicProgressionEvaluator.evaluate(epoch2Items, emptyList())
+        assertEquals(CosmicEpoch.PLANETARY_ACCRETION, snap2.currentEpoch)
+        assertEquals(3, snap2.maxSlots)
+        assertTrue(ForgeChamber.COSMOS in snap2.currentEpoch.unlockedChambers)
+        assertFalse(snap2.planetaryCivReady)
+        assertTrue(EvolutionMetrics.evaluateEvolution(epoch2Items, emptyList()).aggregateKardashev < 1.00f)
+
+        // Epoch III: Adding Earth (Planet) + 8+ items + 2+ Uncommon+ unlocks 4 Slots & Life/Movement
+        val epoch3Items = epoch2Items + listOf(
+            el("earth", "Earth", ScaleTier.PLANET, RarityTier.UNCOMMON),
+            el("water", "Water", ScaleTier.MOLECULE, RarityTier.COMMON),
+            el("nitrogen", "Nitrogen", ScaleTier.ATOM, RarityTier.COMMON)
+        )
+        val snap3 = CosmicProgressionEvaluator.evaluate(epoch3Items, emptyList())
+        assertEquals(CosmicEpoch.BIOSPHERE_EVOLUTION, snap3.currentEpoch)
+        assertEquals(4, snap3.maxSlots)
+        assertTrue(ForgeChamber.LIFE_BIO in snap3.currentEpoch.unlockedChambers)
+        assertTrue(ForgeChamber.MOVEMENT in snap3.currentEpoch.unlockedChambers)
+        assertFalse(ForgeChamber.CIVILIZATION in snap3.currentEpoch.unlockedChambers)
+
+        // Epoch III with Plants + Animals + 12+ Uncommon items STILL waits for 1+ Rare+ discovery
+        val epoch4BlockedByRarity = epoch3Items + listOf(
+            el("proto_cell", "Proto-Cell", ScaleTier.LIFE_TECH, RarityTier.UNCOMMON),
+            el("plants", "Plants", ScaleTier.LIFE_TECH, RarityTier.UNCOMMON, listOf("plant")),
+            el("fish", "Fish", ScaleTier.LIFE_TECH, RarityTier.UNCOMMON, listOf("animal")),
+            el("lizard", "Lizard", ScaleTier.LIFE_TECH, RarityTier.UNCOMMON, listOf("animal"))
+        )
+        val snap4Blocked = CosmicProgressionEvaluator.evaluate(epoch4BlockedByRarity, emptyList())
+        assertEquals(CosmicEpoch.BIOSPHERE_EVOLUTION, snap4Blocked.currentEpoch)
+
+        // Epoch IV: Upgrading Lizard to Rare satisfies 4+ Uncommon+ & 1+ Rare+ -> unlocks 5 Slots & Mind
+        val epoch4Items = epoch3Items + listOf(
+            el("proto_cell", "Proto-Cell", ScaleTier.LIFE_TECH, RarityTier.UNCOMMON),
+            el("plants", "Plants", ScaleTier.LIFE_TECH, RarityTier.UNCOMMON, listOf("plant")),
+            el("fish", "Fish", ScaleTier.LIFE_TECH, RarityTier.UNCOMMON, listOf("animal")),
+            el("lizard", "Lizard", ScaleTier.LIFE_TECH, RarityTier.RARE, listOf("animal"))
+        )
+        val snap4 = CosmicProgressionEvaluator.evaluate(epoch4Items, emptyList())
+        assertEquals(CosmicEpoch.BEINGS_ARCHITECTURE, snap4.currentEpoch)
+        assertEquals(5, snap4.maxSlots)
+        assertTrue(ForgeChamber.CONSCIOUSNESS in snap4.currentEpoch.unlockedChambers)
+        assertFalse(snap4.planetaryCivReady)
+        assertTrue(EvolutionMetrics.evaluateEvolution(epoch4Items, emptyList()).aggregateKardashev < 1.00f)
+
+        // Epoch IV with all 6 pillars + 16+ items but only 1 Rare stays in Epoch IV until 2 Rare+ or 1 Mythic+
+        val epoch5BlockedByRarity = epoch4Items + listOf(
+            el("stone", "Stone", ScaleTier.MATERIAL, RarityTier.COMMON),
+            el("human", "Human", ScaleTier.LIFE_TECH, RarityTier.UNCOMMON, listOf("human")),
+            el("farming", "Farming", ScaleTier.LIFE_TECH, RarityTier.UNCOMMON, listOf("farming")),
+            el("architecture", "Architecture", ScaleTier.MATERIAL, RarityTier.UNCOMMON, listOf("architecture"))
+        )
+        val snap5Blocked = CosmicProgressionEvaluator.evaluate(epoch5BlockedByRarity, emptyList())
+        assertEquals(CosmicEpoch.BEINGS_ARCHITECTURE, snap5Blocked.currentEpoch)
+
+        // Epoch V: Second Rare+ (Architecture Rare) opens Planetary Civilization (>= 1.00 Kardashev)
+        val epoch5Items = epoch4Items + listOf(
+            el("stone", "Stone", ScaleTier.MATERIAL, RarityTier.COMMON),
+            el("human", "Human", ScaleTier.LIFE_TECH, RarityTier.UNCOMMON, listOf("human")),
+            el("farming", "Farming", ScaleTier.LIFE_TECH, RarityTier.UNCOMMON, listOf("farming")),
+            el("architecture", "Architecture", ScaleTier.MATERIAL, RarityTier.RARE, listOf("architecture"))
+        )
+        val snap5 = CosmicProgressionEvaluator.evaluate(epoch5Items, emptyList())
+        assertEquals(CosmicEpoch.PLANETARY_CIVILIZATION, snap5.currentEpoch)
+        assertTrue(snap5.planetaryCivReady)
+        assertTrue(ForgeChamber.CIVILIZATION in snap5.currentEpoch.unlockedChambers)
+        val unlockedKardashev = EvolutionMetrics.evaluateEvolution(epoch5Items, emptyList())
+        assertTrue(unlockedKardashev.aggregateKardashev >= 1.00f)
+
+        val brief = com.example.model.NovaContextCondenser.buildDeterministicBrief(
+            priorBrief = "",
+            turns = listOf(com.example.model.NovaTurnRecord("How do I get Rare?", "Try High Pressure or Chaos.")),
+            sqlTelemetryDigest = "SQL Ledger(17 items, 22 reactant uses) | TopUsed: Proton(8x)",
+            progression = snap5
+        )
+        assertTrue(brief.contains("Proton(8x)"))
+        assertTrue(brief.contains("Epoch V"))
+    }
+
+    @Test
+    fun offlineReactions_supportChonFourSlotsAndEvolutionaryChain() {
+        assertEquals(CombineMode.FOUR, CombineMode.forSlotCount(4))
+        assertEquals(CombineMode.FIVE, CombineMode.forSlotCount(5))
+
+        val chonComboKey = ForgeIds.buildComboKey(
+            slugs = listOf("carbon", "hydrogen", "nitrogen", "oxygen"),
+            condition = ForgeCondition.AMBIENT,
+            chamber = ForgeChamber.LIFE_BIO
+        )
+        assertTrue(chonComboKey.matches(Regex("^[a-zA-Z0-9_\\-]+$")))
+
+        val chonHuman = OfflineReactionEngine.synthesizeOffline(
+            reactants = listOf(
+                DiscoveredElement(slug = "carbon", name = "Carbon", scaleTier = ScaleTier.ATOM.id),
+                DiscoveredElement(slug = "hydrogen", name = "Hydrogen", scaleTier = ScaleTier.ATOM.id),
+                DiscoveredElement(slug = "nitrogen", name = "Nitrogen", scaleTier = ScaleTier.ATOM.id),
+                DiscoveredElement(slug = "oxygen", name = "Oxygen", scaleTier = ScaleTier.ATOM.id)
+            ),
+            condition = ForgeCondition.AMBIENT,
+            chamber = ForgeChamber.LIFE_BIO
+        )
+        assertEquals("Human", chonHuman.primary.name)
+
+        val proto = OfflineReactionEngine.synthesizeOffline(
+            reactants = listOf(
+                DiscoveredElement(slug = "carbon", name = "Carbon", scaleTier = ScaleTier.ATOM.id),
+                DiscoveredElement(slug = "water", name = "Water", scaleTier = ScaleTier.MOLECULE.id)
+            ),
+            condition = ForgeCondition.AMBIENT,
+            chamber = ForgeChamber.LIFE_BIO
+        )
+        assertEquals("Proto-Cell", proto.primary.name)
+
+        val fish = OfflineReactionEngine.synthesizeOffline(
+            reactants = listOf(
+                DiscoveredElement(slug = "proto_cell", name = "Proto-Cell", scaleTier = ScaleTier.LIFE_TECH.id),
+                DiscoveredElement(slug = "water", name = "Water", scaleTier = ScaleTier.MOLECULE.id)
+            ),
+            condition = ForgeCondition.AMBIENT,
+            chamber = ForgeChamber.LIFE_BIO
+        )
+        assertEquals("Fish", fish.primary.name)
+
+        val lizard = OfflineReactionEngine.synthesizeOffline(
+            reactants = listOf(
+                DiscoveredElement(slug = "fish", name = "Fish", scaleTier = ScaleTier.LIFE_TECH.id),
+                DiscoveredElement(slug = "earth", name = "Earth", scaleTier = ScaleTier.PLANET.id)
+            ),
+            condition = ForgeCondition.AMBIENT,
+            chamber = ForgeChamber.LIFE_BIO
+        )
+        assertEquals("Lizard", lizard.primary.name)
+
+        val farming = OfflineReactionEngine.synthesizeOffline(
+            reactants = listOf(
+                DiscoveredElement(slug = "human", name = "Human", scaleTier = ScaleTier.LIFE_TECH.id),
+                DiscoveredElement(slug = "plants", name = "Plants", scaleTier = ScaleTier.LIFE_TECH.id)
+            ),
+            condition = ForgeCondition.AMBIENT,
+            chamber = ForgeChamber.LIFE_BIO
+        )
+        assertEquals("Farming", farming.primary.name)
+
+        val arch = OfflineReactionEngine.synthesizeOffline(
+            reactants = listOf(
+                DiscoveredElement(slug = "human", name = "Human", scaleTier = ScaleTier.LIFE_TECH.id),
+                DiscoveredElement(slug = "stone", name = "Stone", scaleTier = ScaleTier.MATERIAL.id)
+            ),
+            condition = ForgeCondition.AMBIENT,
+            chamber = ForgeChamber.MATTER
+        )
+        assertEquals("Architecture", arch.primary.name)
+    }
+
+    @Test
+    fun mathAuditsAndWildTerritoryTelemetry_enforceExactCountsTypeIIIScalingAndEpochGates() {
+        fun el(
+            slug: String,
+            name: String,
+            scale: ScaleTier,
+            rarity: RarityTier = RarityTier.UNCOMMON,
+            tags: List<String> = emptyList(),
+            tsSeconds: Long = 10L
+        ) = EnrichedElement(
+            DiscoveredElement(
+                slug = slug,
+                name = name,
+                scaleTier = scale.id,
+                tags = tags,
+                discoveredAt = Timestamp(tsSeconds, 0)
+            ),
+            GlobalElementStat(slug = slug, name = name, discoveryCount = 1L, firstDiscovererUid = "u1"),
+            rarity
+        )
+
+        // Bug #1: 3 non-starters even with 10 recipes must report exact nonStarterCount == 3
+        val threeItems = listOf(
+            el("earth", "Earth", ScaleTier.PLANET, RarityTier.UNCOMMON, tsSeconds = 10L),
+            el("plants", "Plants", ScaleTier.LIFE_TECH, RarityTier.UNCOMMON, listOf("plant"), tsSeconds = 20L),
+            el("fish", "Fish", ScaleTier.LIFE_TECH, RarityTier.UNCOMMON, listOf("animal"), tsSeconds = 30L)
+        )
+        val manyRecipes = (1..10).map { CraftRecipe(comboKey = "r_$it") }
+        val snapLow = CosmicProgressionEvaluator.evaluate(threeItems, manyRecipes)
+        assertEquals(3, snapLow.nonStarterCount)
+        assertEquals(CosmicEpoch.PRIMORDIAL_MATTER, snapLow.currentEpoch)
+
+        // Wild Territory stays subtle in Epoch I/II and activates Bureau badge only in Epoch IV+
+        val wildLow = EvolutionMetrics.evaluateWildTerritory(snapLow, paradoxCount = 0, uniqueCount = 0, clearanceLevel = 2)
+        assertFalse(wildLow.isWildTerritory)
+        assertFalse(wildLow.showBureauBadge)
+        assertTrue(wildLow.improbabilityRatio.startsWith("2^"))
+
+        // Bug #2: High latestKardashev COSMIC item must NOT unlock Type I mark on timeline if planetaryCivReady == false
+        val preCivWithCosmic = threeItems + el("dyson_ring", "Dyson Ring", ScaleTier.COSMIC, RarityTier.UNIQUE, tsSeconds = 40L)
+        val preCivEval = EvolutionMetrics.evaluateEvolution(preCivWithCosmic, manyRecipes)
+        assertFalse(preCivEval.planetaryCivReady)
+        assertTrue(preCivEval.aggregateKardashev < 1.00f)
+        val preCivTimeline = BureauDossierEvaluator.buildInterleavedTimeline(
+            CodexOrganizer.indexChronologically(preCivWithCosmic, newestFirst = false),
+            preCivEval,
+            newestFirst = false
+        )
+        val type1NodePreCiv = preCivTimeline
+            .filterIsInstance<TimelineNode.HistoricalMarkNode>()
+            .first { it.mark.id == "type1" }
+        assertFalse(type1NodePreCiv.reachedByAggregate)
+        assertTrue(preCivTimeline.last().key == "mark_type3")
+
+        // Bug #3: Deep library (>5000 complexity points) with planetaryCivReady == true reaches Type III (3.00)
+        val fullCivLibrary = listOf(
+            el("earth", "Earth", ScaleTier.PLANET, RarityTier.UNCOMMON, tsSeconds = 10L),
+            el("plants", "Plants", ScaleTier.LIFE_TECH, RarityTier.UNCOMMON, listOf("plant"), tsSeconds = 20L),
+            el("lizard", "Lizard", ScaleTier.LIFE_TECH, RarityTier.RARE, listOf("animal"), tsSeconds = 30L),
+            el("human", "Human", ScaleTier.LIFE_TECH, RarityTier.UNCOMMON, listOf("human"), tsSeconds = 40L),
+            el("farming", "Farming", ScaleTier.LIFE_TECH, RarityTier.UNCOMMON, listOf("farming"), tsSeconds = 50L),
+            el("architecture", "Architecture", ScaleTier.MATERIAL, RarityTier.RARE, listOf("architecture"), tsSeconds = 60L)
+        ) + (1..65).map { idx ->
+            el(
+                slug = "cosmic_relic_$idx",
+                name = "Cosmic Relic $idx",
+                scale = ScaleTier.COSMIC,
+                rarity = RarityTier.UNIQUE,
+                tags = listOf("upgrade", "relic"),
+                tsSeconds = 100L + idx
+            )
+        }
+        val civSnap = CosmicProgressionEvaluator.evaluate(fullCivLibrary, manyRecipes)
+        assertTrue(civSnap.planetaryCivReady)
+        assertEquals(CosmicEpoch.PLANETARY_CIVILIZATION, civSnap.currentEpoch)
+
+        val civEval = EvolutionMetrics.evaluateEvolution(fullCivLibrary, manyRecipes, progression = civSnap)
+        assertTrue("Expected >5000 complexity points, got ${civEval.complexityPoints}", civEval.complexityPoints > 5000)
+        assertTrue("Expected Type II+ (>2.00) at ${civEval.complexityPoints} pts, got ${civEval.aggregateKardashev}", civEval.aggregateKardashev > 2.00f)
+
+        val galacticLibrary = fullCivLibrary + (66..220).map { idx ->
+            el(
+                slug = "cosmic_relic_$idx",
+                name = "Cosmic Relic $idx",
+                scale = ScaleTier.COSMIC,
+                rarity = RarityTier.UNIQUE,
+                tags = listOf("upgrade", "relic"),
+                tsSeconds = 100L + idx
+            )
+        }
+        val galacticEval = EvolutionMetrics.evaluateEvolution(galacticLibrary, manyRecipes, progression = civSnap)
+        assertEquals(3.00f, galacticEval.aggregateKardashev, 0.01f)
+
+        val wildCiv = EvolutionMetrics.evaluateWildTerritory(civSnap, paradoxCount = 3, uniqueCount = 2, clearanceLevel = 5)
+        assertTrue(wildCiv.isWildTerritory)
+        assertTrue(wildCiv.showBureauBadge)
+        assertTrue(wildCiv.bureauBadgeText.contains("TYPE I+"))
+    }
+
+    @Test
+    fun localSandboxRepository_renameElementCoinsUniqueFindAndUpdatesUniverse() = kotlinx.coroutines.test.runTest {
+        val repo = com.example.data.LocalSandboxForgeRepository()
+        repo.ensureUserUniverse("u_mom", "Mom").getOrThrow()
+
+        val stateOfFloridaDraft = com.example.model.SynthesisDraft(
+            primary = com.example.model.SynthesizedItemDraft(
+                slug = "state_of_florida",
+                name = "State of Florida",
+                symbolOrFormula = "FL-42",
+                emoji = "🐊",
+                scaleTier = ScaleTier.CIVILIZATION,
+                lore = "Mostly harmless peninsula of oranges and improbable headlines.",
+                tags = listOf("paradox", "geography")
+            ),
+            byproducts = emptyList(),
+            chainSteps = listOf("Ocean + Heat -> Humid Coast", "Humid Coast + Improbability -> State of Florida"),
+            reactionDirection = ReactionDirection.EMERGE,
+            reactionExplanation = "Improbable thermodynamics crystallized into a peninsula."
+        )
+        val universe0 = repo.observeUserUniverse("u_mom").first()!!
+        val elements0 = repo.observeElements("u_mom").first()
+        val outcome = repo.recordSynthesis(
+            userId = "u_mom",
+            universe = universe0,
+            existingElementSlugs = elements0.map { it.slug }.toSet(),
+            comboKey = "water__heat__ambient",
+            condition = ForgeCondition.AMBIENT,
+            reactants = elements0.take(2),
+            draft = stateOfFloridaDraft,
+            isMutationUpdate = false,
+            chamber = ForgeChamber.CIVILIZATION,
+            activeWorld = ForgeWorlds.DEFAULT_WORLD,
+            activeEpoch = 5
+        ).getOrThrow()
+
+        assertEquals(RarityTier.UNIQUE, outcome.primary.rarity)
+        val universe1 = repo.observeUserUniverse("u_mom").first()!!
+        assertEquals(5, universe1.activeEpoch)
+
+        val coined = repo.renameElement(
+            userId = "u_mom",
+            universe = universe1,
+            element = outcome.primary.element,
+            newName = "Mom's Florida"
+        ).getOrThrow()
+
+        assertEquals("Mom's Florida", coined.element.name)
+        assertTrue(coined.element.coinedByPlayer)
+        assertTrue(coined.element.tags.contains("coined"))
+        assertEquals("Mom's Florida", coined.globalStat?.name)
+
+        val universe2 = repo.observeUserUniverse("u_mom").first()!!
+        assertEquals(1L, universe2.coinedCount)
+        assertTrue(universe2.recentElementNames.contains("Mom's Florida"))
+    }
+}

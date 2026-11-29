@@ -1,0 +1,298 @@
+{
+  "entities": {
+    "UserUniverse": {
+      "title": "UserUniverse",
+      "description": "Player universe profile, Big Bang onboarding status, Cosmic Lens, and emergent trajectory tags.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase user UID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Player display name from Google Sign-In."
+        },
+        "bigBangTriggered": {
+          "type": "boolean",
+          "description": "Whether the player has triggered the Epoch 0 Big Bang."
+        },
+        "universeSeed": {
+          "type": "integer",
+          "description": "Deterministic per-account seed for universe divergence."
+        },
+        "thematicLens": {
+          "type": "string",
+          "enum": ["balanced", "astrophysics", "chemistry", "biotech", "sci_fi", "mythic", "surreal"],
+          "description": "Selected Cosmic Lens steering AI synthesis."
+        },
+        "customInterests": {
+          "type": "string",
+          "description": "Optional player-entered interests or topics."
+        },
+        "discoveryCount": {
+          "type": "integer",
+          "description": "Total elements discovered by this player."
+        },
+        "uniqueCount": {
+          "type": "integer",
+          "description": "Count of 1-of-1 global first discoveries held by this player."
+        },
+        "coinedCount": {
+          "type": "integer",
+          "description": "Count of unique or brand-new creations coined/named by this player."
+        },
+        "activeEpoch": {
+          "type": "integer",
+          "description": "Current Cosmic Epoch level (1-5) unlocked by dual-gate progression."
+        },
+        "unlockedCorners": {
+          "type": "array",
+          "description": "Unlocked four-corner anchors (atoms, energy, void, matter), max 4."
+        },
+        "recentElementNames": {
+          "type": "array",
+          "description": "Rolling list of up to 12 recent discoveries informing future AI synthesis."
+        },
+        "dominantTags": {
+          "type": "array",
+          "description": "Rolling list of up to 8 emergent thematic tags."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "bigBangTriggered",
+        "universeSeed",
+        "thematicLens",
+        "customInterests",
+        "discoveryCount",
+        "uniqueCount",
+        "unlockedCorners",
+        "recentElementNames",
+        "dominantTags",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DiscoveredElement": {
+      "title": "DiscoveredElement",
+      "description": "An element, particle, molecule, being, or surreal concept discovered or coined by a player.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Display name (may be custom-coined by first discoverer)."
+        },
+        "symbolOrFormula": {
+          "type": "string",
+          "description": "Chemical formula, atomic symbol, or scientific shorthand."
+        },
+        "emoji": {
+          "type": "string",
+          "description": "Visual glyph representing the element."
+        },
+        "scaleTier": {
+          "type": "string",
+          "enum": ["subatomic", "atom", "molecule", "material", "planet", "life_tech", "consciousness", "civilization", "cosmic"],
+          "description": "Scientific scale tier."
+        },
+        "lore": {
+          "type": "string",
+          "description": "Concise scientific or cosmic description."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Up to 5 thematic tags."
+        },
+        "recipeFormula": {
+          "type": "string",
+          "description": "Human-readable synthesis equation that produced this element."
+        },
+        "reactionDirection": {
+          "type": "string",
+          "enum": ["origin", "ascend", "decay", "emerge"],
+          "description": "Whether the creation ascended, decayed downward, emerged laterally, or was primordial."
+        },
+        "starter": {
+          "type": "boolean",
+          "description": "Whether seeded during the Big Bang."
+        },
+        "coinedByPlayer": {
+          "type": "boolean",
+          "description": "True if the player custom-named or coined this discovery."
+        },
+        "discoveredAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "name",
+        "symbolOrFormula",
+        "emoji",
+        "scaleTier",
+        "lore",
+        "tags",
+        "recipeFormula",
+        "reactionDirection",
+        "starter",
+        "discoveredAt"
+      ]
+    },
+    "CraftRecipe": {
+      "title": "CraftRecipe",
+      "description": "Saved 2- to 5-reactant combination under a specific Forge Energy Condition.",
+      "type": "object",
+      "properties": {
+        "condition": {
+          "type": "string",
+          "enum": ["ambient", "cryo", "stellar_heat", "high_pressure", "quantum_chaos"],
+          "description": "Forge Energy Condition used during synthesis."
+        },
+        "ingredientNames": {
+          "type": "array",
+          "description": "2 or 3 input reactant names."
+        },
+        "primarySlug": {
+          "type": "string",
+          "description": "Canonical slug of primary product."
+        },
+        "primaryName": {
+          "type": "string",
+          "description": "Display name of primary product."
+        },
+        "primaryEmoji": {
+          "type": "string",
+          "description": "Glyph of primary product."
+        },
+        "byproductSlugs": {
+          "type": "array",
+          "description": "Up to 2 secondary byproduct slugs."
+        },
+        "byproductNames": {
+          "type": "array",
+          "description": "Up to 2 secondary byproduct names."
+        },
+        "chainSteps": {
+          "type": "array",
+          "description": "Up to 4 rapid chain-up or decay-down cascade steps."
+        },
+        "reactionDirection": {
+          "type": "string",
+          "enum": ["ascend", "decay", "emerge"],
+          "description": "Reaction trajectory direction."
+        },
+        "reactionExplanation": {
+          "type": "string",
+          "description": "Short scientific or emergent rationale."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "condition",
+        "ingredientNames",
+        "primarySlug",
+        "primaryName",
+        "primaryEmoji",
+        "byproductSlugs",
+        "byproductNames",
+        "chainSteps",
+        "reactionDirection",
+        "reactionExplanation",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GlobalElementStat": {
+      "title": "GlobalElementStat",
+      "description": "Shared discovery counter and first-discoverer attribution driving Common-to-Unique rarity tiers.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Canonical element display name."
+        },
+        "symbolOrFormula": {
+          "type": "string",
+          "description": "Chemical formula or symbol."
+        },
+        "emoji": {
+          "type": "string",
+          "description": "Visual glyph."
+        },
+        "scaleTier": {
+          "type": "string",
+          "enum": ["subatomic", "atom", "molecule", "material", "planet", "life_tech", "consciousness", "civilization", "cosmic"],
+          "description": "Scientific scale tier."
+        },
+        "discoveryCount": {
+          "type": "integer",
+          "description": "Number of distinct players who have forged this element (>= 1)."
+        },
+        "firstDiscovererUid": {
+          "type": "string",
+          "description": "UID of the first player globally to forge this element."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "name",
+        "symbolOrFormula",
+        "emoji",
+        "scaleTier",
+        "discoveryCount",
+        "firstDiscovererUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserUniverse" },
+      "description": "Per-user universe configuration and progression."
+    },
+    "/users/{userId}/elements/{elementSlug}": {
+      "schema": { "$ref": "#/entities/DiscoveredElement" },
+      "description": "User's personal discovered elements."
+    },
+    "/users/{userId}/recipes/{comboKey}": {
+      "schema": { "$ref": "#/entities/CraftRecipe" },
+      "description": "User's saved 2- and 3-reactant crafting recipes."
+    },
+    "/globalElements/{elementSlug}": {
+      "schema": { "$ref": "#/entities/GlobalElementStat" },
+      "description": "Global discovery counters for Common-to-Unique rarity categorization."
+    }
+  }
+}

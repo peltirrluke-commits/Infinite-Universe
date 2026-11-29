@@ -1,0 +1,263 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default-deny all unspecified paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidScaleTier(tier) {
+      return tier in ['subatomic', 'atom', 'molecule', 'material', 'planet', 'life_tech', 'consciousness', 'civilization', 'cosmic'];
+    }
+
+    function isValidLens(lens) {
+      return lens in ['balanced', 'astrophysics', 'chemistry', 'biotech', 'sci_fi', 'mythic', 'surreal'];
+    }
+
+    function isValidCondition(cond) {
+      return cond in ['ambient', 'cryo', 'stellar_heat', 'high_pressure', 'quantum_chaos'];
+    }
+
+    function isValidDirection(dir) {
+      return dir in ['origin', 'ascend', 'decay', 'emerge'];
+    }
+
+    function isValidRecipeDirection(dir) {
+      return dir in ['ascend', 'decay', 'emerge'];
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isValidUserUniverse(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() <= 80 &&
+             data.bigBangTriggered is bool &&
+             data.universeSeed is int && data.universeSeed >= 1 && data.universeSeed <= 999999 &&
+             data.thematicLens is string && isValidLens(data.thematicLens) &&
+             data.customInterests is string && data.customInterests.size() <= 120 &&
+             data.discoveryCount is int && data.discoveryCount >= 0 && data.discoveryCount <= 1000000 &&
+             data.uniqueCount is int && data.uniqueCount >= 0 && data.uniqueCount <= 1000000 &&
+             (!('coinedCount' in data) || (data.coinedCount is int && data.coinedCount >= 0 && data.coinedCount <= 1000000)) &&
+             (!('activeEpoch' in data) || (data.activeEpoch is int && data.activeEpoch >= 1 && data.activeEpoch <= 5)) &&
+             isValidStringList(data.unlockedCorners, 4) &&
+             isValidStringList(data.recentElementNames, 12) &&
+             isValidStringList(data.dominantTags, 8);
+    }
+
+    function isValidDiscoveredElement(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.symbolOrFormula is string && data.symbolOrFormula.size() <= 32 &&
+             data.emoji is string && data.emoji.size() >= 1 && data.emoji.size() <= 16 &&
+             data.scaleTier is string && isValidScaleTier(data.scaleTier) &&
+             data.lore is string && data.lore.size() <= 300 &&
+             isValidStringList(data.tags, 5) &&
+             data.recipeFormula is string && data.recipeFormula.size() <= 180 &&
+             data.reactionDirection is string && isValidDirection(data.reactionDirection) &&
+             data.starter is bool &&
+             (!('coinedByPlayer' in data) || data.coinedByPlayer is bool);
+    }
+
+    function isValidCraftRecipe(data) {
+      return data.condition is string && isValidCondition(data.condition) &&
+             data.ingredientNames is list && data.ingredientNames.size() >= 2 && data.ingredientNames.size() <= 5 &&
+             data.ingredientNames[0] is string &&
+             data.primarySlug is string && isValidId(data.primarySlug) &&
+             data.primaryName is string && data.primaryName.size() >= 1 && data.primaryName.size() <= 80 &&
+             data.primaryEmoji is string && data.primaryEmoji.size() >= 1 && data.primaryEmoji.size() <= 16 &&
+             isValidStringList(data.byproductSlugs, 2) &&
+             isValidStringList(data.byproductNames, 2) &&
+             isValidStringList(data.chainSteps, 4) &&
+             data.reactionDirection is string && isValidRecipeDirection(data.reactionDirection) &&
+             data.reactionExplanation is string && data.reactionExplanation.size() <= 300;
+    }
+
+    function isValidGlobalElement(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.symbolOrFormula is string && data.symbolOrFormula.size() <= 32 &&
+             data.emoji is string && data.emoji.size() >= 1 && data.emoji.size() <= 16 &&
+             data.scaleTier is string && isValidScaleTier(data.scaleTier) &&
+             data.discoveryCount is int && data.discoveryCount >= 1 &&
+             data.firstDiscovererUid is string && data.firstDiscovererUid.size() >= 1 && data.firstDiscovererUid.size() <= 128;
+    }
+
+    match /users/{userId} {
+      allow get, list: if isSignedIn() && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'bigBangTriggered', 'universeSeed',
+                         'thematicLens', 'customInterests', 'discoveryCount', 'uniqueCount',
+                         'unlockedCorners', 'recentElementNames', 'dominantTags',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'bigBangTriggered', 'universeSeed',
+                         'thematicLens', 'customInterests', 'discoveryCount', 'uniqueCount',
+                         'coinedCount', 'activeEpoch',
+                         'unlockedCorners', 'recentElementNames', 'dominantTags',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidUserUniverse(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidUserUniverse(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().universeSeed == existing().universeSeed &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         incoming().diff(existing()).affectedKeys().hasOnly(['thematicLens', 'customInterests', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['coinedCount', 'recentElementNames', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'bigBangTriggered', 'discoveryCount', 'uniqueCount', 'coinedCount', 'activeEpoch',
+                           'unlockedCorners', 'recentElementNames', 'dominantTags', 'updatedAt'
+                         ])
+                       );
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+      match /elements/{elementSlug} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(elementSlug) && request.auth.uid == userId;
+        allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(elementSlug) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'name', 'symbolOrFormula', 'emoji', 'scaleTier', 'lore',
+                           'tags', 'recipeFormula', 'reactionDirection', 'starter', 'discoveredAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'name', 'symbolOrFormula', 'emoji', 'scaleTier', 'lore',
+                           'tags', 'recipeFormula', 'reactionDirection', 'starter', 'coinedByPlayer', 'discoveredAt'
+                         ]) &&
+                         incoming().discoveredAt is timestamp && incoming().discoveredAt <= request.time &&
+                         isValidDiscoveredElement(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(elementSlug) &&
+                         request.auth.uid == userId &&
+                         isValidDiscoveredElement(incoming()) &&
+                         incoming().starter == existing().starter &&
+                         incoming().discoveredAt == existing().discoveredAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'coinedByPlayer', 'tags']);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(elementSlug) && request.auth.uid == userId;
+      }
+
+      match /recipes/{comboKey} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(comboKey) && request.auth.uid == userId;
+        allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(comboKey) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll([
+                           'condition', 'ingredientNames', 'primarySlug', 'primaryName',
+                           'primaryEmoji', 'byproductSlugs', 'byproductNames', 'chainSteps',
+                           'reactionDirection', 'reactionExplanation', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'condition', 'ingredientNames', 'primarySlug', 'primaryName',
+                           'primaryEmoji', 'byproductSlugs', 'byproductNames', 'chainSteps',
+                           'reactionDirection', 'reactionExplanation', 'createdAt', 'updatedAt'
+                         ]) &&
+                         incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         isValidCraftRecipe(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(comboKey) &&
+                         request.auth.uid == userId &&
+                         isValidCraftRecipe(incoming()) &&
+                         incoming().condition == existing().condition &&
+                         incoming().ingredientNames == existing().ingredientNames &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'primarySlug', 'primaryName', 'primaryEmoji',
+                           'byproductSlugs', 'byproductNames', 'chainSteps',
+                           'reactionDirection', 'reactionExplanation', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(comboKey) && request.auth.uid == userId;
+      }
+    }
+
+    match /globalElements/{elementSlug} {
+      allow get: if isSignedIn() && isValidId(elementSlug);
+      allow list: if isSignedIn() && resource.data.firstDiscovererUid == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidId(elementSlug) &&
+                       incoming().firstDiscovererUid == request.auth.uid &&
+                       incoming().discoveryCount == 1 &&
+                       incoming().keys().hasAll([
+                         'name', 'symbolOrFormula', 'emoji', 'scaleTier',
+                         'discoveryCount', 'firstDiscovererUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'name', 'symbolOrFormula', 'emoji', 'scaleTier',
+                         'discoveryCount', 'firstDiscovererUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidGlobalElement(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(elementSlug) &&
+                       isValidGlobalElement(incoming()) &&
+                       incoming().symbolOrFormula == existing().symbolOrFormula &&
+                       incoming().emoji == existing().emoji &&
+                       incoming().scaleTier == existing().scaleTier &&
+                       incoming().firstDiscovererUid == existing().firstDiscovererUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       (
+                         (
+                           incoming().name == existing().name &&
+                           incoming().discoveryCount == existing().discoveryCount + 1 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['discoveryCount', 'updatedAt'])
+                         ) ||
+                         (
+                           existing().discoveryCount == 1 &&
+                           existing().firstDiscovererUid == request.auth.uid &&
+                           incoming().discoveryCount == existing().discoveryCount &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if false;
+    }
+  }
+}

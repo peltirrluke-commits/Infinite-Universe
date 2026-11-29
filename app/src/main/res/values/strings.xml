@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">AetherForge</string>
+    <string name="sign_in_google">Sign in with Google</string>
+    <string name="trigger_big_bang">Trigger Big Bang</string>
+    <string name="synthesize_action">Synthesize</string>
+    <string name="mutate_variant">Mutate Variant</string>
+    <string name="nav_forge">Forge</string>
+    <string name="nav_codex">Codex</string>
+    <string name="cosmic_lens">Cosmic Lens</string>
+</resources>
