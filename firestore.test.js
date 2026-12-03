@@ -271,6 +271,41 @@ test("User elements & recipes: owner CRUD, list queries, mutate updates, cross-u
       updatedAt: pastDate(200),
     })
   );
+
+  // Room-specific catalyst IDs succeed while unknown condition IDs fail
+  await assertSucceeds(
+    aliceRecipes.doc("carbide_sapient__iron__civ_scarcity__civilization__primordial_terra__civilization").set({
+      ...validRecipePayload(),
+      condition: "civ_scarcity",
+      ingredientNames: ["Carbide Sapient", "Iron"],
+      primarySlug: "dreadnought",
+      primaryName: "Dreadnought",
+    })
+  );
+  await assertSucceeds(
+    aliceRecipes.doc("iron__planet__solar_tidal_lock__cosmos__solar_system").set({
+      ...validRecipePayload(),
+      condition: "solar_tidal_lock",
+      ingredientNames: ["Iron", "Planet"],
+      primarySlug: "eyeball_world",
+      primaryName: "Eyeball World",
+    })
+  );
+  await assertSucceeds(
+    aliceRecipes.doc("caveman_grunts__paperwork__words_sarcasm__consciousness__concepts").set({
+      ...validRecipePayload(),
+      condition: "words_sarcasm",
+      ingredientNames: ["Caveman Grunts", "Paperwork"],
+      primarySlug: "efficiency_memo",
+      primaryName: "Efficiency Memo",
+    })
+  );
+  await assertFails(
+    aliceRecipes.doc("invalid_catalyst_test").set({
+      ...validRecipePayload(),
+      condition: "invalid:colon_catalyst",
+    })
+  );
 });
 
 test("GlobalElementStat: first discoverer create, +1 increment only, tamper & unfiltered list blocked", async () => {

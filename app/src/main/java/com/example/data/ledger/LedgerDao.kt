@@ -230,4 +230,14 @@ interface LedgerDao {
         }
         insertSynthesisEvent(event)
     }
+
+    @Query("SELECT * FROM item_dossiers WHERE slug = :slug LIMIT 1")
+    fun observeItemDossier(slug: String): Flow<ItemDossierEntity?>
+
+    @Query("SELECT * FROM item_dossiers WHERE slug = :slug LIMIT 1")
+    suspend fun getItemDossierOnce(slug: String): ItemDossierEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertItemDossier(entity: ItemDossierEntity)
 }
+

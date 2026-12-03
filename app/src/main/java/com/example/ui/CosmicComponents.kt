@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -74,6 +75,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.example.model.BureauIncidentSpec
 import com.example.model.CornerAnchor
 import com.example.model.CrucibleVisualAura
 import com.example.model.DetectorCharge
@@ -81,20 +83,25 @@ import com.example.model.DetectorMassClass
 import com.example.model.DetectorTelemetry
 import com.example.model.DiscoveredElement
 import com.example.model.ForgeCondition
+import com.example.model.GhostSlotStatus
 import com.example.model.NovaFieldAlert
 import com.example.model.RarityTier
+import com.example.model.ReactionAnimationType
 import com.example.model.ReactionDirection
 import com.example.model.ScaleTier
 import com.example.ui.theme.AstralViolet
 import com.example.ui.theme.CosmicOutline
 import com.example.ui.theme.CosmicSurface
 import com.example.ui.theme.CosmicSurfaceElevated
+import com.example.ui.theme.EmeraldNebula
 import com.example.ui.theme.FirstDiscoveryGold
 import com.example.ui.theme.IonCyan
 import com.example.ui.theme.MoltenGold
 import com.example.ui.theme.MythicalPurple
 import com.example.ui.theme.NebulaMuted
 import com.example.ui.theme.PlasmaRose
+import com.example.ui.theme.ScaleConsciousnessColor
+import com.example.ui.theme.ScaleLifeTechColor
 import com.example.ui.theme.StarlightWhite
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -355,7 +362,10 @@ fun CrucibleOrbitalCanvas(
     modifier: Modifier = Modifier,
     activeAura: CrucibleVisualAura = CrucibleVisualAura.STANDARD,
     collisionPulseKey: Int = 0,
-    detectorTelemetry: DetectorTelemetry = DetectorTelemetry()
+    detectorTelemetry: DetectorTelemetry = DetectorTelemetry(),
+    animationType: ReactionAnimationType = ReactionAnimationType.ORBITAL_ACCRETION,
+    ghostStatus: GhostSlotStatus = GhostSlotStatus.EMPTY,
+    catalystAccent: Color? = null
 ) {
     val haptics = LocalHapticFeedback.current
     val shockwaveProgress = remember { Animatable(0f) }
@@ -400,12 +410,12 @@ fun CrucibleOrbitalCanvas(
     )
 
     val ringPrimaryAccent = if (activeAura == CrucibleVisualAura.STANDARD) {
-        condition.accent
+        catalystAccent ?: condition.accent
     } else {
         activeAura.primaryAccent
     }
     val ringSecondaryAccent = if (activeAura == CrucibleVisualAura.STANDARD) {
-        MoltenGold
+        animationType.accent
     } else {
         activeAura.secondaryAccent
     }
@@ -510,21 +520,90 @@ fun CrucibleOrbitalCanvas(
                     style = Stroke(width = if (isSynthesizing || isDropTargetActive) 4.5f else 2.2f)
                 )
 
-                // Expanding particle-collision shockwave rings & radial burst sparks after smash
+                // Expanding particle-collision shockwave rings & reaction-specific choreography
                 if (shock > 0f && shock < 1f) {
                     val alpha = (1f - shock) * 0.9f
-                    drawCircle(
-                        color = ringSecondaryAccent.copy(alpha = alpha),
-                        radius = baseRadius * (0.35f + shock * 2.2f),
-                        center = center,
-                        style = Stroke(width = 6.5f * (1f - shock) + 1.5f)
-                    )
-                    drawCircle(
-                        color = ringPrimaryAccent.copy(alpha = alpha * 0.72f),
-                        radius = baseRadius * (0.18f + shock * 1.55f),
-                        center = center,
-                        style = Stroke(width = 3.8f * (1f - shock) + 1f)
-                    )
+                    when (animationType) {
+                        ReactionAnimationType.STELLAR_FUSION -> {
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(MoltenGold.copy(alpha = alpha * 0.65f), Color.Transparent),
+                                    center = center,
+                                    radius = baseRadius * (0.8f + shock * 1.9f)
+                                ),
+                                radius = baseRadius * (0.8f + shock * 1.9f),
+                                center = center
+                            )
+                            drawCircle(
+                                color = MoltenGold.copy(alpha = alpha),
+                                radius = baseRadius * (0.35f + shock * 2.2f),
+                                center = center,
+                                style = Stroke(width = 7f * (1f - shock) + 1.5f)
+                            )
+                        }
+                        ReactionAnimationType.BIO_EMERGENCE -> {
+                            drawCircle(
+                                color = ScaleLifeTechColor.copy(alpha = alpha),
+                                radius = baseRadius * (0.3f + shock * 1.9f),
+                                center = center,
+                                style = Stroke(
+                                    width = 4.5f * (1f - shock) + 1.5f,
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(16f, 8f), shock * 140f)
+                                )
+                            )
+                            drawCircle(
+                                color = EmeraldNebula.copy(alpha = alpha * 0.78f),
+                                radius = baseRadius * (0.22f + shock * 1.35f),
+                                center = center,
+                                style = Stroke(width = 3f)
+                            )
+                        }
+                        ReactionAnimationType.CONCEPT_SPARK -> {
+                            for (a in 0 until 8) {
+                                val ang = Math.toRadians((a * 45f + shock * 90f).toDouble())
+                                val midR = baseRadius * (0.4f + shock * 0.9f)
+                                val outerR = baseRadius * (0.85f + shock * 1.6f)
+                                drawLine(
+                                    color = ScaleConsciousnessColor.copy(alpha = alpha),
+                                    start = Offset(center.x + midR * cos(ang).toFloat(), center.y + midR * sin(ang).toFloat()),
+                                    end = Offset(center.x + outerR * cos(ang + 0.25).toFloat(), center.y + outerR * sin(ang + 0.25).toFloat()),
+                                    strokeWidth = 3.2f * (1f - shock) + 1f
+                                )
+                            }
+                        }
+                        ReactionAnimationType.PARADOX_COLLAPSE -> {
+                            val octPath = Path()
+                            val r = baseRadius * (1.75f - shock * 1.15f)
+                            for (k in 0..8) {
+                                val ang = Math.toRadians((k * 45f + shock * 180f).toDouble())
+                                val pt = Offset(center.x + r * cos(ang).toFloat(), center.y + r * sin(ang).toFloat())
+                                if (k == 0) octPath.moveTo(pt.x, pt.y) else octPath.lineTo(pt.x, pt.y)
+                            }
+                            drawPath(octPath, color = AstralViolet.copy(alpha = alpha), style = Stroke(width = 4f))
+                        }
+                        ReactionAnimationType.DECAY_FISSION -> {
+                            drawCircle(
+                                color = PlasmaRose.copy(alpha = alpha),
+                                radius = baseRadius * (0.25f + shock * 2.15f),
+                                center = center,
+                                style = Stroke(width = 5f * (1f - shock) + 1.2f)
+                            )
+                        }
+                        ReactionAnimationType.ORBITAL_ACCRETION -> {
+                            drawCircle(
+                                color = ringSecondaryAccent.copy(alpha = alpha),
+                                radius = baseRadius * (0.35f + shock * 2.2f),
+                                center = center,
+                                style = Stroke(width = 6.5f * (1f - shock) + 1.5f)
+                            )
+                            drawCircle(
+                                color = ringPrimaryAccent.copy(alpha = alpha * 0.72f),
+                                radius = baseRadius * (0.18f + shock * 1.55f),
+                                center = center,
+                                style = Stroke(width = 3.8f * (1f - shock) + 1f)
+                            )
+                        }
+                    }
                     val rayCount = 12
                     for (r in 0 until rayCount) {
                         val rad = Math.toRadians((r * (360f / rayCount) + 12f).toDouble())
@@ -672,6 +751,33 @@ fun CrucibleOrbitalCanvas(
                     .align(Alignment.TopCenter)
                     .padding(top = 12.dp)
             )
+
+            // Live Ghost-Slot Prediction Pill in bottom-center
+            if (ghostStatus != GhostSlotStatus.EMPTY && !isSynthesizing) {
+                val (ghostText, ghostColor) = when (ghostStatus) {
+                    GhostSlotStatus.CHARTED -> "✓ Charted Combo" to EmeraldNebula
+                    GhostSlotStatus.UNCHARTED -> "? Uncharted" to IonCyan
+                    GhostSlotStatus.HAZARD -> "⚠ Incident Risk" to PlasmaRose
+                    GhostSlotStatus.EMPTY -> "" to NebulaMuted
+                }
+                Surface(
+                    color = ghostColor.copy(alpha = 0.16f),
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, ghostColor.copy(alpha = 0.7f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 10.dp)
+                        .testTag("ghost_slot_status_pill")
+                ) {
+                    Text(
+                        text = ghostText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ghostColor,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                    )
+                }
+            }
 
             // Central Reactant Slots (2-3 in 1 row, 4-5 in centered 2-row cluster)
             if (slots.size <= 3) {
@@ -983,6 +1089,112 @@ fun NovaFieldAlertBanner(
                             imageVector = Icons.Filled.Close,
                             contentDescription = "Dismiss Nova alert",
                             tint = NebulaMuted
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun BureauIncidentNotificationBanner(
+    incident: BureauIncidentSpec?,
+    onOpenIncidentsLog: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = incident != null,
+        enter = fadeIn() + slideInVertically { -it / 2 },
+        exit = fadeOut() + slideOutVertically { -it / 2 },
+        modifier = modifier
+    ) {
+        incident?.let { spec ->
+            Surface(
+                color = CosmicSurfaceElevated.copy(alpha = 0.98f),
+                shape = RoundedCornerShape(16.dp),
+                border = BorderStroke(1.5.dp, spec.severity.accent.copy(alpha = 0.88f)),
+                shadowElevation = 12.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .clickable(onClick = onOpenIncidentsLog)
+                    .testTag("bureau_incident_banner")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    // Explicit Incident Header
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.WarningAmber,
+                                contentDescription = spec.headerLabel,
+                                tint = spec.severity.accent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = spec.headerLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = spec.severity.accent,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        androidx.compose.material3.IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Dismiss incident notification",
+                                tint = NebulaMuted,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = spec.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = StarlightWhite,
+                        fontWeight = FontWeight.Bold
+                    )
+                    // 1-sentence deadpan Nova citation
+                    Text(
+                        text = "\"${spec.novaCitation}\" — Nova",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StarlightWhite.copy(alpha = 0.9f)
+                    )
+                    // Explicit Incident Footer
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = spec.footerLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NebulaMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "Tap for Task ->",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = IonCyan,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }

@@ -1,8 +1,14 @@
 package com.example.ui
 
+import android.Manifest
+import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -18,12 +24,15 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Museum
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -47,7 +56,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -79,13 +90,18 @@ import com.example.data.ledger.AetherLedgerDatabase
 import com.example.data.ledger.LedgerRepository
 import com.example.firebase.isUnattestedSandboxBuild
 import com.example.model.BureauDossierEvaluator
+import com.example.model.CivilizationCradleEvaluator
 import com.example.model.CosmicProgressionEvaluator
 import com.example.model.CrucibleVisualAura
 import com.example.model.EnrichedElement
 import com.example.model.EvolutionMetrics
 import com.example.model.ForgeChamber
+import com.example.model.PhilosophicalRelicEvaluator
 import com.example.model.RarityTier
 import com.example.model.ThematicLens
+import com.example.platform.BureauNotificationHelper
+import com.example.platform.PostcardShareHelper
+import com.example.platform.SoundHapticsEngine
 import com.example.ui.theme.AstralViolet
 import com.example.ui.theme.CosmicOutline
 import com.example.ui.theme.CosmicSurface
@@ -154,6 +170,45 @@ fun ForgeRootScreen(
     val ledgerEvents by viewModel.ledgerEvents.collectAsStateWithLifecycle()
     val ledgerArchivedHistory by viewModel.ledgerArchivedHistory.collectAsStateWithLifecycle()
     var activeTab by rememberSaveable(currentUserId) { mutableStateOf(ForgeDestination.FORGE) }
+    var museumInitialTab by rememberSaveable { mutableIntStateOf(0) }
+    var askedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val pending = interactive.pendingOsIncidentNotification
+        if (granted && pending != null) {
+            BureauNotificationHelper.postIncidentNotification(context, pending)
+        }
+        if (pending != null) {
+            viewModel.consumePendingOsNotification(pending.code)
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        BureauNotificationHelper.ensureChannel(context)
+    }
+
+    LaunchedEffect(interactive.audioHapticsEnabled) {
+        SoundHapticsEngine.enabled = interactive.audioHapticsEnabled
+    }
+
+    LaunchedEffect(interactive.pendingOsIncidentNotification, interactive.quietIncidentsEnabled) {
+        val pending = interactive.pendingOsIncidentNotification ?: return@LaunchedEffect
+        if (interactive.quietIncidentsEnabled) {
+            viewModel.consumePendingOsNotification(pending.code)
+            return@LaunchedEffect
+        }
+        if (BureauNotificationHelper.canPostNotifications(context)) {
+            BureauNotificationHelper.postIncidentNotification(context, pending)
+            viewModel.consumePendingOsNotification(pending.code)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !askedNotificationPermission) {
+            askedNotificationPermission = true
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.consumePendingOsNotification(pending.code)
+        }
+    }
 
     val isUnattestedSandbox = remember(context, isSandbox) {
         isSandbox || isUnattestedSandboxBuild(context)
@@ -249,6 +304,19 @@ fun ForgeRootScreen(
                 } else {
                     val uniqueCount = state.elements.count { it.rarity == RarityTier.UNIQUE }
                     val lensLabel = ThematicLens.fromId(state.universe.thematicLens).label
+                    val activeIncidentCount = interactive.incidents.count { it.isActive }
+                    val ghostStatus = remember(
+                        state.elements,
+                        state.recipes,
+                        interactive.selectedSlots,
+                        interactive.combineMode,
+                        interactive.activeCatalyst,
+                        interactive.activeChamber,
+                        interactive.activeWorldSlug,
+                        interactive.activeRoom
+                    ) {
+                        viewModel.computeGhostSlotStatus()
+                    }
 
                     Scaffold(
                         containerColor = Color.Transparent,
@@ -260,6 +328,12 @@ fun ForgeRootScreen(
                                 lensLabel = lensLabel,
                                 isSandbox = isSandbox,
                                 novaWindowNumber = interactive.novaWindow.windowNumber,
+                                activeIncidentCount = activeIncidentCount,
+                                onOpenPacket = { viewModel.setPacketSheetVisible(true) },
+                                onOpenMuseum = {
+                                    museumInitialTab = 0
+                                    viewModel.setMuseumSheetVisible(true)
+                                },
                                 onOpenSqlLedger = { viewModel.setSqlLedgerVisible(true) },
                                 onOpenLens = { viewModel.setCosmicLensSheetVisible(true) },
                                 onOpenNova = { viewModel.setCompanionSheetVisible(true) }
@@ -354,6 +428,7 @@ fun ForgeRootScreen(
                                     recipes = state.recipes,
                                     interactive = interactive,
                                     isUnattestedSandbox = isUnattestedSandbox,
+                                    ghostSlotStatus = ghostStatus,
                                     onSelectRoom = viewModel::selectRoom,
                                     onSelectChamber = viewModel::selectChamber,
                                     onSelectActiveWorld = viewModel::selectActiveWorld,
@@ -364,6 +439,7 @@ fun ForgeRootScreen(
                                     onSparkRandomCombo = viewModel::sparkRandomCombo,
                                     onSetCombineMode = viewModel::setCombineMode,
                                     onSelectCondition = viewModel::selectCondition,
+                                    onSelectRoomCatalyst = viewModel::selectRoomCatalyst,
                                     onToggleChainReact = viewModel::toggleChainReact,
                                     onDockElement = viewModel::dockElement,
                                     onDockElementToSlot = viewModel::dockElementToSlot,
@@ -374,13 +450,30 @@ fun ForgeRootScreen(
                                     onDismissOutcome = viewModel::dismissOutcome,
                                     onDismissError = viewModel::dismissError,
                                     onSearchChanged = viewModel::updateSearchQuery,
-                                    onInspectElement = viewModel::inspectElement,
+                                    onInspectElement = viewModel::openItemDossier,
                                     onOpenCompanion = { viewModel.setCompanionSheetVisible(true) },
                                     onOpenHistoryWall = { viewModel.setHistoryWallVisible(true) },
                                     onOpenWorkbench = { viewModel.openWorkbench() },
                                     onOpenBureauDossier = { viewModel.setBureauDossierVisible(true) },
                                     onOpenCoinDialog = viewModel::openCoinDialog,
                                     onDismissNovaAlert = viewModel::dismissNovaAlert,
+                                    onToggleTelemetryDrawer = viewModel::toggleTelemetryDrawer,
+                                    onToggleAudioHaptics = viewModel::setAudioHapticsEnabled,
+                                    onToggleQuietIncidents = viewModel::setQuietIncidentsEnabled,
+                                    onEquipPhilosophicalRelic = viewModel::equipPhilosophicalRelic,
+                                    onCommissionSystem = { viewModel.commissionCurrentSolarSystem() },
+                                    onToggleDossierProbeArmed = viewModel::toggleDossierProbeArmed,
+                                    onOpenItemDossier = viewModel::openItemDossier,
+                                    onToggleStarElement = viewModel::toggleStarElement,
+                                    onSelectTrayBucket = viewModel::selectTrayBucket,
+                                    onSelectDynamicTopicTag = viewModel::selectDynamicTopicTag,
+                                    onRunWhatIfPreview = viewModel::runWhatIfPreview,
+                                    onDismissWhatIfPreview = viewModel::dismissWhatIfPreview,
+                                    onDismissIncidentBanner = viewModel::dismissIncidentBanner,
+                                    onOpenMuseumIncidents = {
+                                        museumInitialTab = 3
+                                        viewModel.setMuseumSheetVisible(true)
+                                    },
                                     modifier = Modifier
                                         .weight(1.15f)
                                         .fillMaxHeight()
@@ -396,7 +489,7 @@ fun ForgeRootScreen(
                                     onSelectTag = viewModel::selectTagFilter,
                                     onClearAllFilters = viewModel::clearCodexFilters,
                                     onToggleSortOrder = viewModel::toggleCodexSortOrder,
-                                    onInspectElement = viewModel::inspectElement,
+                                    onInspectElement = { el -> if (el != null) viewModel.openItemDossier(el) else viewModel.inspectElement(null) },
                                     onDockToForge = viewModel::dockElement,
                                     onOpenHistoryWall = { viewModel.setHistoryWallVisible(true) },
                                     onUseRelicInCrucible = viewModel::dockAchievementRelic,
@@ -418,6 +511,7 @@ fun ForgeRootScreen(
                                             recipes = state.recipes,
                                             interactive = interactive,
                                             isUnattestedSandbox = isUnattestedSandbox,
+                                            ghostSlotStatus = ghostStatus,
                                             onSelectRoom = viewModel::selectRoom,
                                             onSelectChamber = viewModel::selectChamber,
                                             onSelectActiveWorld = viewModel::selectActiveWorld,
@@ -428,6 +522,7 @@ fun ForgeRootScreen(
                                             onSparkRandomCombo = viewModel::sparkRandomCombo,
                                             onSetCombineMode = viewModel::setCombineMode,
                                             onSelectCondition = viewModel::selectCondition,
+                                            onSelectRoomCatalyst = viewModel::selectRoomCatalyst,
                                             onToggleChainReact = viewModel::toggleChainReact,
                                             onDockElement = viewModel::dockElement,
                                             onDockElementToSlot = viewModel::dockElementToSlot,
@@ -438,13 +533,30 @@ fun ForgeRootScreen(
                                             onDismissOutcome = viewModel::dismissOutcome,
                                             onDismissError = viewModel::dismissError,
                                             onSearchChanged = viewModel::updateSearchQuery,
-                                            onInspectElement = viewModel::inspectElement,
+                                            onInspectElement = viewModel::openItemDossier,
                                             onOpenCompanion = { viewModel.setCompanionSheetVisible(true) },
                                             onOpenHistoryWall = { viewModel.setHistoryWallVisible(true) },
                                             onOpenWorkbench = { viewModel.openWorkbench() },
                                             onOpenBureauDossier = { viewModel.setBureauDossierVisible(true) },
                                             onOpenCoinDialog = viewModel::openCoinDialog,
                                             onDismissNovaAlert = viewModel::dismissNovaAlert,
+                                            onToggleTelemetryDrawer = viewModel::toggleTelemetryDrawer,
+                                            onToggleAudioHaptics = viewModel::setAudioHapticsEnabled,
+                                            onToggleQuietIncidents = viewModel::setQuietIncidentsEnabled,
+                                            onEquipPhilosophicalRelic = viewModel::equipPhilosophicalRelic,
+                                            onCommissionSystem = { viewModel.commissionCurrentSolarSystem() },
+                                            onToggleDossierProbeArmed = viewModel::toggleDossierProbeArmed,
+                                            onOpenItemDossier = viewModel::openItemDossier,
+                                            onToggleStarElement = viewModel::toggleStarElement,
+                                            onSelectTrayBucket = viewModel::selectTrayBucket,
+                                            onSelectDynamicTopicTag = viewModel::selectDynamicTopicTag,
+                                            onRunWhatIfPreview = viewModel::runWhatIfPreview,
+                                            onDismissWhatIfPreview = viewModel::dismissWhatIfPreview,
+                                            onDismissIncidentBanner = viewModel::dismissIncidentBanner,
+                                            onOpenMuseumIncidents = {
+                                                museumInitialTab = 3
+                                                viewModel.setMuseumSheetVisible(true)
+                                            },
                                             modifier = Modifier.fillMaxSize()
                                         )
                                     }
@@ -460,7 +572,7 @@ fun ForgeRootScreen(
                                             onSelectTag = viewModel::selectTagFilter,
                                             onClearAllFilters = viewModel::clearCodexFilters,
                                             onToggleSortOrder = viewModel::toggleCodexSortOrder,
-                                            onInspectElement = viewModel::inspectElement,
+                                            onInspectElement = { el -> if (el != null) viewModel.openItemDossier(el) else viewModel.inspectElement(null) },
                                             onDockToForge = { el ->
                                                 viewModel.dockElement(el)
                                                 activeTab = ForgeDestination.FORGE
@@ -633,6 +745,97 @@ fun ForgeRootScreen(
                             onDismiss = { viewModel.setBureauDossierVisible(false) }
                         )
                     }
+
+                    interactive.activeDossierItem?.let { blurb ->
+                        ItemDossierSheet(
+                            blurb = blurb,
+                            isStarred = blurb.element.element.slug in interactive.starredSlugs,
+                            isGeneratingScp = interactive.isGeneratingScpFile,
+                            onDismiss = viewModel::dismissItemDossier,
+                            onToggleStar = viewModel::toggleStarElement,
+                            onDock = { el ->
+                                viewModel.dockElement(el)
+                                activeTab = ForgeDestination.FORGE
+                            },
+                            onCoin = viewModel::openCoinDialog,
+                            onSharePostcard = { el ->
+                                val res = PostcardShareHelper.shareElementPostcard(
+                                    context = context,
+                                    enriched = el,
+                                    explorerName = currentDisplayName
+                                )
+                                if (res.isFailure) {
+                                    Toast.makeText(context, "Unable to export Lineage Postcard.", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onCommissionScpFile = viewModel::commissionScpFieldFile
+                        )
+                    }
+
+                    if (interactive.showPacketSheet) {
+                        val progression = remember(state.elements, state.recipes) {
+                            CosmicProgressionEvaluator.evaluate(state.elements, state.recipes)
+                        }
+                        val relicsCount = remember(state.elements) {
+                            PhilosophicalRelicEvaluator.availableRelics(state.elements).size
+                        }
+                        BureauPacketSheet(
+                            progression = progression,
+                            philosophicalRelicsCount = relicsCount,
+                            commissionedSystemsCount = interactive.commissionedSystems.size,
+                            incidentsSeenCount = interactive.incidents.count { it.isActive || it.isResolved },
+                            onDismiss = { viewModel.setPacketSheetVisible(false) }
+                        )
+                    }
+
+                    if (interactive.showMuseumSheet) {
+                        val progression = remember(state.elements, state.recipes) {
+                            CosmicProgressionEvaluator.evaluate(state.elements, state.recipes)
+                        }
+                        val cradleState = remember(state.elements, progression) {
+                            CivilizationCradleEvaluator.evaluate(state.elements, progression)
+                        }
+                        CosmicMuseumSheet(
+                            elements = state.elements,
+                            commissionedSystems = interactive.commissionedSystems,
+                            cradleState = cradleState,
+                            incidents = interactive.incidents,
+                            completedBounties = interactive.completedBounties,
+                            quietIncidentsEnabled = interactive.quietIncidentsEnabled,
+                            initialTab = museumInitialTab,
+                            onToggleQuietIncidents = viewModel::setQuietIncidentsEnabled,
+                            onInspectElement = { el ->
+                                viewModel.setMuseumSheetVisible(false)
+                                viewModel.openItemDossier(el)
+                            },
+                            onShareElementPostcard = { el ->
+                                val res = PostcardShareHelper.shareElementPostcard(
+                                    context = context,
+                                    enriched = el,
+                                    explorerName = currentDisplayName
+                                )
+                                if (res.isFailure) {
+                                    Toast.makeText(context, "Unable to share trophy postcard.", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onShareSystemPostcard = { sys ->
+                                val res = PostcardShareHelper.shareStarSystemPostcard(
+                                    context = context,
+                                    system = sys,
+                                    explorerName = currentDisplayName
+                                )
+                                if (res.isFailure) {
+                                    Toast.makeText(context, "Unable to share star chart postcard.", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onJumpToRoomCatalyst = { room, catalyst ->
+                                viewModel.selectRoom(room)
+                                viewModel.selectRoomCatalyst(catalyst)
+                                activeTab = ForgeDestination.FORGE
+                            },
+                            onDismiss = { viewModel.setMuseumSheetVisible(false) }
+                        )
+                    }
                 }
             }
         }
@@ -646,6 +849,9 @@ private fun ForgeTopBar(
     lensLabel: String,
     isSandbox: Boolean,
     novaWindowNumber: Int,
+    activeIncidentCount: Int,
+    onOpenPacket: () -> Unit,
+    onOpenMuseum: () -> Unit,
     onOpenSqlLedger: () -> Unit,
     onOpenLens: () -> Unit,
     onOpenNova: () -> Unit
@@ -658,15 +864,16 @@ private fun ForgeTopBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 9.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(modifier = Modifier.widthIn(min = 110.dp)) {
                 Text(
                     text = stringResource(id = R.string.app_name),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = StarlightWhite
+                    style = MaterialTheme.typography.titleMedium,
+                    color = StarlightWhite,
+                    fontWeight = FontWeight.Bold
                 )
                 Text(
                     text = buildString {
@@ -678,94 +885,163 @@ private fun ForgeTopBar(
                 )
             }
 
-            Surface(
-                color = EmeraldNebula.copy(alpha = 0.14f),
-                shape = CircleShape,
-                border = BorderStroke(1.dp, EmeraldNebula.copy(alpha = 0.55f)),
+            Row(
                 modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .clip(CircleShape)
-                    .clickable(onClick = onOpenSqlLedger)
-                    .testTag("top_sql_ledger_button")
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                Surface(
+                    color = IonCyan.copy(alpha = 0.14f),
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, IonCyan.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenPacket)
+                        .testTag("top_packet_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.History,
-                        contentDescription = "Open History & Telemetry",
-                        tint = EmeraldNebula,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = "History",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = EmeraldNebula,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MenuBook,
+                            contentDescription = "Open Bureau Packet Guide",
+                            tint = IonCyan,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Packet?",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = IonCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
-            }
 
-            Surface(
-                color = CosmicSurfaceElevated,
-                shape = CircleShape,
-                border = BorderStroke(1.dp, AstralViolet.copy(alpha = 0.55f)),
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .clip(CircleShape)
-                    .clickable(onClick = onOpenLens)
-                    .testTag("cosmic_lens_button")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                val museumAccent = if (activeIncidentCount > 0) PlasmaRose else MoltenGold
+                Surface(
+                    color = museumAccent.copy(alpha = 0.14f),
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, museumAccent.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenMuseum)
+                        .testTag("top_museum_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Tune,
-                        contentDescription = "Open Cosmic Lens",
-                        tint = AstralViolet,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = lensLabel.substringBefore(" "),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = AstralViolet,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Museum,
+                            contentDescription = "Open Cosmic Museum",
+                            tint = museumAccent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = if (activeIncidentCount > 0) "Museum ($activeIncidentCount)" else "Museum",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = museumAccent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
-            }
 
-            // Always-accessible Nova button pinned in top-right corner across all screens
-            Surface(
-                color = IonCyan.copy(alpha = 0.2f),
-                shape = CircleShape,
-                border = BorderStroke(1.4.dp, IonCyan.copy(alpha = 0.85f)),
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .clip(CircleShape)
-                    .clickable(onClick = onOpenNova)
-                    .testTag("top_nova_button")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                Surface(
+                    color = EmeraldNebula.copy(alpha = 0.14f),
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, EmeraldNebula.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenSqlLedger)
+                        .testTag("top_sql_ledger_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.AutoAwesome,
-                        contentDescription = "Open Nova Companion",
-                        tint = IonCyan,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Text(
-                        text = if (novaWindowNumber > 1) "Nova#$novaWindowNumber" else "Nova",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = StarlightWhite,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.History,
+                            contentDescription = "Open History & Telemetry",
+                            tint = EmeraldNebula,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "History",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldNebula,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Surface(
+                    color = CosmicSurfaceElevated,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, AstralViolet.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenLens)
+                        .testTag("cosmic_lens_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Tune,
+                            contentDescription = "Open Cosmic Lens",
+                            tint = AstralViolet,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = lensLabel.substringBefore(" "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AstralViolet,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                // Always-accessible Nova button pinned in top-right corner across all screens
+                Surface(
+                    color = IonCyan.copy(alpha = 0.2f),
+                    shape = CircleShape,
+                    border = BorderStroke(1.4.dp, IonCyan.copy(alpha = 0.85f)),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(CircleShape)
+                        .clickable(onClick = onOpenNova)
+                        .testTag("top_nova_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = "Open Nova Companion",
+                            tint = IonCyan,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = if (novaWindowNumber > 1) "Nova#$novaWindowNumber" else "Nova",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = StarlightWhite,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }

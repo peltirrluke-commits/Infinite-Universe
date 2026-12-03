@@ -301,9 +301,12 @@ data class SolarSystemState(
     val innerPlanets: List<SolarSystemPlanetSlot>,
     val goldilocksPlanets: List<SolarSystemPlanetSlot>,
     val outerPlanets: List<SolarSystemPlanetSlot>,
-    val biosphereIgnited: Boolean
+    val biosphereIgnited: Boolean,
+    val shieldedBiosphere: Boolean = false,
+    val shieldSources: List<String> = emptyList()
 ) {
     val hasStar: Boolean get() = stars.isNotEmpty()
+    val canCommissionSystem: Boolean get() = stars.isNotEmpty() && goldilocksPlanets.isNotEmpty()
 }
 
 object SolarSystemEvaluator {
@@ -311,6 +314,7 @@ object SolarSystemEvaluator {
     private val torridKeywords = listOf("lava", "magma", "volcan", "inferno", "scorched", "mercury", "torrid", "solar", "plasma")
     private val cryoKeywords = listOf("ice", "cryo", "frozen", "frost", "pluto", "neptune", "uranus", "comet", "gas_giant", "jupiter", "saturn", "methane")
     private val goldilocksKeywords = listOf("earth", "terra", "ocean", "water", "gaia", "temperate", "biosphere", "habitable", "lush", "eden", "verdant", "goldilocks")
+    private val shieldKeywords = listOf("moon", "lunar", "satellite", "magnetic_field", "magnetosphere", "geomagnetic", "van_allen", "ozone")
 
     fun isStar(element: EnrichedElement): Boolean {
         if (element.element.starter) return false
@@ -319,6 +323,12 @@ object SolarSystemEvaluator {
         val tags = element.element.tags.map { it.lowercase() }
         return (element.scale == ScaleTier.COSMIC || tags.contains("star") || tags.contains("stellar")) &&
             (starKeywords.any { s == it || n.contains(it) } || tags.contains("star"))
+    }
+
+    fun isShieldAsset(element: EnrichedElement): Boolean {
+        if (element.element.starter) return false
+        val text = "${element.element.slug} ${element.element.name} ${element.element.tags.joinToString(" ")}".lowercase()
+        return shieldKeywords.any { text.contains(it) }
     }
 
     fun classifyOrbit(element: EnrichedElement): SolarOrbitBand {
@@ -331,21 +341,36 @@ object SolarSystemEvaluator {
         }
     }
 
-    fun evaluate(elements: List<EnrichedElement>): SolarSystemState {
-        val stars = elements.filter { isStar(it) }
-        val planetSlots = elements
+    fun evaluate(
+        elements: List<EnrichedElement>,
+        excludedSlugs: Set<String> = emptySet()
+    ): SolarSystemState {
+        val activePool = if (excludedSlugs.isEmpty()) {
+            elements
+        } else {
+            elements.filterNot { it.element.slug in excludedSlugs }
+        }
+        val stars = activePool.filter { isStar(it) }
+        val planetSlots = activePool
             .filter { it.scale == ScaleTier.PLANET && !it.element.starter }
             .map { SolarSystemPlanetSlot(element = it, orbitBand = classifyOrbit(it)) }
         val inner = planetSlots.filter { it.orbitBand == SolarOrbitBand.INNER_TORRID }
         val goldilocks = planetSlots.filter { it.orbitBand == SolarOrbitBand.GOLDILOCKS }
         val outer = planetSlots.filter { it.orbitBand == SolarOrbitBand.OUTER_CRYO }
+        val shieldSources = activePool
+            .filter { isShieldAsset(it) }
+            .map { it.element.name }
+            .distinct()
+        val biosphereIgnited = stars.isNotEmpty() && goldilocks.isNotEmpty()
         return SolarSystemState(
             stars = stars,
             planets = planetSlots,
             innerPlanets = inner,
             goldilocksPlanets = goldilocks,
             outerPlanets = outer,
-            biosphereIgnited = stars.isNotEmpty() && goldilocks.isNotEmpty()
+            biosphereIgnited = biosphereIgnited,
+            shieldedBiosphere = biosphereIgnited && shieldSources.isNotEmpty(),
+            shieldSources = shieldSources
         )
     }
 }
@@ -671,7 +696,10 @@ data class SynthesisDraft(
         direction = reactionDirection,
         condition = ForgeCondition.AMBIENT,
         reactantCount = 2
-    )
+    ),
+    val animationType: ReactionAnimationType? = null,
+    val novaNote: String = "",
+    val bucketTag: String? = null
 )
 
 data class EnrichedElement(
@@ -715,7 +743,10 @@ data class ReactionOutcome(
     val wasRecalled: Boolean,
     val unlockedCornerNow: CornerAnchor? = null,
     val detectorTelemetry: DetectorTelemetry = DetectorTelemetry(),
-    val globalRecipeStat: GlobalRecipeStat? = null
+    val globalRecipeStat: GlobalRecipeStat? = null,
+    val catalyst: RoomCatalyst = RoomCatalyst.MAIN_NORMAL,
+    val animationType: ReactionAnimationType = ReactionAnimationType.ORBITAL_ACCRETION,
+    val novaNote: String = ""
 )
 
 data class CompanionComboSuggestion(
@@ -753,10 +784,11 @@ object ForgeIds {
         condition: ForgeCondition,
         chamber: ForgeChamber = ForgeChamber.MATTER,
         activeWorldSlug: String = "",
-        room: ForgeRoom = ForgeRoom.MAIN
+        room: ForgeRoom = ForgeRoom.MAIN,
+        catalyst: RoomCatalyst? = null
     ): String {
         val sorted = slugs.map { slugify(it) }.sorted()
-        val normCondition = condition.id.trim().lowercase()
+        val normCondition = (catalyst?.id ?: condition.id).trim().lowercase()
         val normChamber = chamber.id.trim().lowercase()
         val normRoom = room.id.trim().lowercase()
         val roomPart = if (room == ForgeRoom.MAIN) "" else "__$normRoom"

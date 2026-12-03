@@ -9,12 +9,20 @@ import com.example.data.ForgeDataSource
 import com.example.data.OfflineReactionEngine
 import com.example.data.ledger.ArchivedHistoryEntity
 import com.example.data.ledger.ElementUsageStatEntity
+import com.example.data.ledger.ItemDossierEntity
 import com.example.data.ledger.LedgerRepository
 import com.example.data.ledger.LedgerSortMode
 import com.example.data.ledger.SynthesisEventEntity
+import com.example.model.BureauBountyEvaluator
 import com.example.model.BureauDossierEvaluator
+import com.example.model.BureauIncidentItem
+import com.example.model.BureauIncidentMonitor
+import com.example.model.BureauIncidentSpec
+import com.example.model.BureauPacketCatalog
+import com.example.model.CivilizationCradleEvaluator
 import com.example.model.CodexOrganizer
 import com.example.model.CombineMode
+import com.example.model.CommissionedStarSystem
 import com.example.model.CompanionComboSuggestion
 import com.example.model.CompanionResponse
 import com.example.model.CornerAnchor
@@ -32,26 +40,41 @@ import com.example.model.ForgeCondition
 import com.example.model.ForgeIds
 import com.example.model.ForgeRoom
 import com.example.model.ForgeWorlds
+import com.example.model.GhostSlotStatus
 import com.example.model.GlobalElementStat
+import com.example.model.ItemDossierBlurb
 import com.example.model.NovaContextCondenser
 import com.example.model.NovaFieldAlert
 import com.example.model.NovaTurnRecord
 import com.example.model.NovaWindowState
+import com.example.model.PersistedIncidentState
+import com.example.model.PhilosophicalRelicEvaluator
 import com.example.model.ProgressionSnapshot
 import com.example.model.RarityTier
+import com.example.model.ReactionAnimationType
+import com.example.model.ReactionChoreographyEvaluator
 import com.example.model.ReactionDirection
 import com.example.model.ReactionOutcome
+import com.example.model.RoomCatalyst
 import com.example.model.ScaleTier
+import com.example.model.ScpFieldDossier
+import com.example.model.SolarSystemEvaluator
 import com.example.model.ThematicLens
+import com.example.model.TrayBucket
 import com.example.model.UserUniverse
+import com.example.model.WhatIfPreview
 import com.example.model.WorldProfile
+import com.example.platform.SoundHapticsEngine
 import com.example.ui.theme.IonCyan
 import com.example.ui.theme.MoltenGold
 import com.example.ui.theme.PlasmaRose
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -117,8 +140,36 @@ data class ForgeInteractiveState(
     val novaFieldAlert: NovaFieldAlert? = null,
     val novaWindow: NovaWindowState = NovaWindowState(),
     val coiningTarget: EnrichedElement? = null,
-    val isCoiningElement: Boolean = false
-)
+    val isCoiningElement: Boolean = false,
+    val selectedCatalystByRoom: Map<ForgeRoom, RoomCatalyst> = mapOf(
+        ForgeRoom.MAIN to RoomCatalyst.MAIN_NORMAL,
+        ForgeRoom.SOLAR_SYSTEM to RoomCatalyst.SOLAR_ORBITAL_RESONANCE,
+        ForgeRoom.CIVILIZATION to RoomCatalyst.CIV_SURPLUS,
+        ForgeRoom.CONCEPTS to RoomCatalyst.WORDS_LITERAL
+    ),
+    val equippedRelicSlug: String? = null,
+    val commissionedSystems: List<CommissionedStarSystem> = emptyList(),
+    val starredSlugs: Set<String> = emptySet(),
+    val selectedTrayBucket: TrayBucket = TrayBucket.ALL,
+    val selectedDynamicTopicTag: String? = null,
+    val telemetryDrawerExpanded: Boolean = false,
+    val audioHapticsEnabled: Boolean = true,
+    val quietIncidentsEnabled: Boolean = false,
+    val isDossierProbeArmed: Boolean = false,
+    val activeDossierItem: ItemDossierBlurb? = null,
+    val isGeneratingScpFile: Boolean = false,
+    val whatIfPreview: WhatIfPreview? = null,
+    val incidents: List<BureauIncidentItem> = emptyList(),
+    val activeIncidentBanner: BureauIncidentSpec? = null,
+    val pendingOsIncidentNotification: BureauIncidentSpec? = null,
+    val showPacketSheet: Boolean = false,
+    val showMuseumSheet: Boolean = false,
+    val unlockedPacketChapters: Set<String> = setOf("pkt_basics", "pkt_naming"),
+    val completedBounties: Set<String> = emptySet()
+) {
+    val activeCatalyst: RoomCatalyst
+        get() = selectedCatalystByRoom[activeRoom] ?: RoomCatalyst.defaultForRoom(activeRoom)
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ForgeViewModel(
@@ -169,6 +220,10 @@ class ForgeViewModel(
     private var highestSeenClearanceLevel: Int = 1
     private var baselineProgressCaptured: Boolean = false
     private var cavemanGruntsSeedAttempted: Boolean = false
+    private var modelWarmupDone: Boolean = false
+    private var persistedIncidentStates: Map<String, PersistedIncidentState> = emptyMap()
+    private var lastReactionReactants: List<DiscoveredElement> = emptyList()
+    private var lastReactionCatalyst: RoomCatalyst? = null
 
     val universeState: StateFlow<UniverseStreamState> = combine(
         forgeRepository.observeUserUniverse(currentUserId),
@@ -246,10 +301,29 @@ class ForgeViewModel(
                         highestSeenClearanceLevel = maxOf(highestSeenClearanceLevel, persisted.highestSeenClearanceLevel)
                         baselineProgressCaptured = true
                     }
+                    persistedIncidentStates = persisted.incidentStates.associateBy { it.code }
+                    SoundHapticsEngine.enabled = persisted.audioHapticsEnabled
                     _interactive.update {
                         it.copy(
                             dynamicAchievements = persisted.dynamicAchievements,
-                            activeVisualAura = persisted.selectedAura
+                            activeVisualAura = persisted.selectedAura,
+                            starredSlugs = persisted.starredSlugs,
+                            commissionedSystems = persisted.commissionedSystems,
+                            unlockedPacketChapters = persisted.unlockedPacketChapters + setOf("pkt_basics", "pkt_naming"),
+                            completedBounties = persisted.completedBounties,
+                            quietIncidentsEnabled = persisted.quietIncidentsEnabled,
+                            audioHapticsEnabled = persisted.audioHapticsEnabled,
+                            equippedRelicSlug = persisted.equippedRelicSlug
+                        )
+                    }
+                    val ready = universeState.value as? UniverseStreamState.Ready
+                    if (ready != null && ready.universe.bigBangTriggered) {
+                        evaluateIncidentsNow(
+                            elements = ready.elements,
+                            lastReactants = lastReactionReactants,
+                            lastCatalyst = lastReactionCatalyst,
+                            lastOutcome = _interactive.value.latestOutcome,
+                            notifyOs = false
                         )
                     }
                 }
@@ -258,6 +332,12 @@ class ForgeViewModel(
         viewModelScope.launch {
             universeState.collect { stream ->
                 if (stream is UniverseStreamState.Ready && stream.universe.bigBangTriggered) {
+                    if (!modelWarmupDone) {
+                        modelWarmupDone = true
+                        viewModelScope.launch(Dispatchers.IO) {
+                            aiRepository.warmUpSynthesisModel()
+                        }
+                    }
                     ledgerRepository?.syncUniverseIntoLedger(currentUserId, stream.elements, stream.recipes)
                     val progression = CosmicProgressionEvaluator.evaluate(stream.elements, stream.recipes)
                     if (progression.shouldAutoGrantCavemanGrunts && !cavemanGruntsSeedAttempted) {
@@ -281,6 +361,40 @@ class ForgeViewModel(
                             cavemanGruntsSeedAttempted = false
                         }
                     }
+
+                    val relicCount = PhilosophicalRelicEvaluator.availableRelics(stream.elements).size
+                    val unlockedChapters = BureauPacketCatalog.buildChapters(
+                        progression = progression,
+                        philosophicalRelicsCount = relicCount,
+                        commissionedSystemsCount = _interactive.value.commissionedSystems.size,
+                        incidentsSeenCount = persistedIncidentStates.values.count { it.triggered }
+                    ).filter { it.unlocked }.map { it.id }.toSet()
+                    if (!unlockedChapters.all { it in _interactive.value.unlockedPacketChapters }) {
+                        _interactive.update { st ->
+                            st.copy(unlockedPacketChapters = st.unlockedPacketChapters + unlockedChapters)
+                        }
+                        dossierStore?.saveUnlockedPacketChapters(currentUserId, unlockedChapters)
+                    }
+
+                    val todayBounty = BureauBountyEvaluator.evaluateToday(
+                        elements = stream.elements,
+                        commissionedSystems = _interactive.value.commissionedSystems,
+                        completedIds = _interactive.value.completedBounties
+                    )
+                    if (todayBounty.completed && todayBounty.id !in _interactive.value.completedBounties) {
+                        _interactive.update { st ->
+                            st.copy(completedBounties = st.completedBounties + todayBounty.id)
+                        }
+                        dossierStore?.markBountyCompleted(currentUserId, todayBounty.id)
+                    }
+
+                    evaluateIncidentsNow(
+                        elements = stream.elements,
+                        lastReactants = lastReactionReactants,
+                        lastCatalyst = lastReactionCatalyst,
+                        lastOutcome = _interactive.value.latestOutcome,
+                        notifyOs = false
+                    )
                 }
             }
         }
@@ -348,9 +462,12 @@ class ForgeViewModel(
             } else {
                 state.activeChamber
             }
+            val roomCatalyst = state.selectedCatalystByRoom[room] ?: RoomCatalyst.defaultForRoom(room)
             state.copy(
                 activeRoom = room,
                 activeChamber = targetChamber,
+                selectedCondition = roomCatalyst.legacyCondition,
+                whatIfPreview = null,
                 transientError = null
             )
         }
@@ -364,11 +481,11 @@ class ForgeViewModel(
             }
             return
         }
-        _interactive.update { it.copy(activeChamber = chamber, transientError = null) }
+        _interactive.update { it.copy(activeChamber = chamber, whatIfPreview = null, transientError = null) }
     }
 
     fun selectActiveWorld(worldSlug: String) {
-        _interactive.update { it.copy(activeWorldSlug = worldSlug, transientError = null) }
+        _interactive.update { it.copy(activeWorldSlug = worldSlug, whatIfPreview = null, transientError = null) }
     }
 
     fun activatePlanetAndSwitchToCiv(worldElement: DiscoveredElement) {
@@ -389,11 +506,14 @@ class ForgeViewModel(
         } else {
             "Active Planet set to ${worldElement.name}! ${progression.nextStepPrompt}"
         }
-        _interactive.update {
-            it.copy(
+        _interactive.update { state ->
+            val roomCatalyst = state.selectedCatalystByRoom[nextRoom] ?: RoomCatalyst.defaultForRoom(nextRoom)
+            state.copy(
                 activeWorldSlug = worldElement.slug,
                 activeChamber = nextChamber,
                 activeRoom = nextRoom,
+                selectedCondition = roomCatalyst.legacyCondition,
+                whatIfPreview = null,
                 transientError = notice
             )
         }
@@ -416,12 +536,31 @@ class ForgeViewModel(
         _interactive.update { state ->
             val current = state.selectedSlots
             val resized = List(mode.slotCount) { idx -> current.getOrNull(idx) }
-            state.copy(combineMode = mode, selectedSlots = resized, transientError = null)
+            state.copy(combineMode = mode, selectedSlots = resized, whatIfPreview = null, transientError = null)
         }
     }
 
     fun selectCondition(condition: ForgeCondition) {
-        _interactive.update { it.copy(selectedCondition = condition, transientError = null) }
+        _interactive.update { state ->
+            val mapped = RoomCatalyst.fromLegacyCondition(condition, state.activeRoom)
+            state.copy(
+                selectedCondition = condition,
+                selectedCatalystByRoom = state.selectedCatalystByRoom + (state.activeRoom to mapped),
+                whatIfPreview = null,
+                transientError = null
+            )
+        }
+    }
+
+    fun selectRoomCatalyst(catalyst: RoomCatalyst) {
+        _interactive.update { state ->
+            state.copy(
+                selectedCatalystByRoom = state.selectedCatalystByRoom + (catalyst.room to catalyst),
+                selectedCondition = catalyst.legacyCondition,
+                whatIfPreview = null,
+                transientError = null
+            )
+        }
     }
 
     fun toggleChainReact() {
@@ -513,7 +652,8 @@ class ForgeViewModel(
             return
         }
 
-        val condition = state.selectedCondition
+        val catalyst = state.activeCatalyst
+        val condition = catalyst.legacyCondition
         val chamber = state.activeChamber
         val room = state.activeRoom
         val availableWorlds = ForgeWorlds.availableWorlds(ready.elements)
@@ -521,35 +661,48 @@ class ForgeViewModel(
             ?: ForgeWorlds.DEFAULT_WORLD
         val checkpoint = ForgeWorlds.evaluateCheckpoint(ready.elements)
         val progression = CosmicProgressionEvaluator.evaluate(ready.elements, ready.recipes)
+        val excludedSlugs = state.commissionedSystems.flatMap { it.archivedSlugs }.toSet()
+        val solarState = SolarSystemEvaluator.evaluate(ready.elements, excludedSlugs)
+        val cradleState = CivilizationCradleEvaluator.evaluate(ready.elements, progression)
+        val equippedRelic = if (room == ForgeRoom.MAIN && !state.equippedRelicSlug.isNullOrBlank()) {
+            ready.elements.firstOrNull { it.element.slug == state.equippedRelicSlug }?.element
+        } else {
+            null
+        }
         val comboKey = ForgeIds.buildComboKey(
             slugs = reactants.map { it.slug },
             condition = condition,
             chamber = chamber,
             activeWorldSlug = activeWorld.slug,
-            room = room
+            room = room,
+            catalyst = catalyst
         )
+
+        lastReactionReactants = reactants
+        lastReactionCatalyst = catalyst
+        SoundHapticsEngine.playColliderHum()
 
         viewModelScope.launch {
             _interactive.update {
                 it.copy(
                     isSynthesizing = true,
-                    synthesizingLiveLabel = "Forging in ${room.shortLabel} • ${chamber.label}...",
+                    synthesizingLiveLabel = "Forging in ${room.shortLabel} • ${catalyst.label}...",
+                    whatIfPreview = null,
                     transientError = null
                 )
             }
 
             val existingRecipe = if (!mutateVariant) {
-                forgeRepository.getRecipe(currentUserId, comboKey).getOrNull()
+                ready.recipes.firstOrNull { it.comboKey == comboKey }
             } else {
                 null
             }
 
             if (existingRecipe != null && !mutateVariant) {
                 val allSlugs = listOf(existingRecipe.primarySlug) + existingRecipe.byproductSlugs
-                val freshStats = forgeRepository.fetchGlobalStats(allSlugs)
-                val recipeStat = forgeRepository.fetchGlobalRecipeStat(comboKey)
-                globalStatsCache.update { it + freshStats }
+                val cachedStats = globalStatsCache.value
 
+                val recalledCatalyst = RoomCatalyst.fromId(existingRecipe.condition, room)
                 val primaryEl = ready.elements.firstOrNull { it.element.slug == existingRecipe.primarySlug }
                     ?: EnrichedElement(
                         element = DiscoveredElement(
@@ -557,11 +710,11 @@ class ForgeViewModel(
                             name = existingRecipe.primaryName,
                             emoji = existingRecipe.primaryEmoji,
                             lore = existingRecipe.reactionExplanation,
-                            recipeFormula = "${existingRecipe.ingredientNames.joinToString(" + ")} (${condition.label})",
+                            recipeFormula = "${existingRecipe.ingredientNames.joinToString(" + ")} (${recalledCatalyst.label})",
                             reactionDirection = existingRecipe.reactionDirection
                         ),
-                        globalStat = freshStats[existingRecipe.primarySlug],
-                        rarity = RarityTier.fromGlobalStat(freshStats[existingRecipe.primarySlug], currentUserId)
+                        globalStat = cachedStats[existingRecipe.primarySlug],
+                        rarity = RarityTier.fromGlobalStat(cachedStats[existingRecipe.primarySlug], currentUserId)
                     )
 
                 val byproducts = existingRecipe.byproductSlugs.mapIndexed { idx, bpSlug ->
@@ -572,8 +725,8 @@ class ForgeViewModel(
                                 name = existingRecipe.byproductNames.getOrElse(idx) { bpSlug },
                                 emoji = "✨"
                             ),
-                            globalStat = freshStats[bpSlug],
-                            rarity = RarityTier.fromGlobalStat(freshStats[bpSlug], currentUserId)
+                            globalStat = cachedStats[bpSlug],
+                            rarity = RarityTier.fromGlobalStat(cachedStats[bpSlug], currentUserId)
                         )
                     found to false
                 }
@@ -582,13 +735,20 @@ class ForgeViewModel(
                 val telemetry = DetectorTelemetry.deterministicFor(
                     slug = primaryEl.element.slug,
                     direction = direction,
-                    condition = condition,
+                    condition = recalledCatalyst.legacyCondition,
                     reactantCount = reactants.size
+                )
+                val animType = ReactionChoreographyEvaluator.classify(
+                    reactants = reactants,
+                    catalyst = recalledCatalyst,
+                    room = room,
+                    resultScale = primaryEl.scale,
+                    direction = direction
                 )
 
                 val outcome = ReactionOutcome(
                     comboKey = comboKey,
-                    condition = condition,
+                    condition = recalledCatalyst.legacyCondition,
                     ingredientNames = existingRecipe.ingredientNames,
                     primary = primaryEl,
                     primaryIsNew = false,
@@ -598,19 +758,69 @@ class ForgeViewModel(
                     explanation = existingRecipe.reactionExplanation,
                     wasRecalled = true,
                     detectorTelemetry = telemetry,
-                    globalRecipeStat = recipeStat
+                    globalRecipeStat = null,
+                    catalyst = recalledCatalyst,
+                    animationType = animType,
+                    novaNote = "Recalled charted reaction -> ${primaryEl.element.name}."
                 )
 
+                SoundHapticsEngine.playDiscoveryChime(false)
                 applyOutcomeToState(outcome)
-                ledgerRepository?.recordSynthesis(
-                    userId = currentUserId,
-                    comboKey = comboKey,
-                    reactants = reactants,
-                    primary = outcome.primary,
-                    byproducts = outcome.byproducts.map { it.first },
-                    condition = condition,
-                    chamber = chamber,
-                    wasRecalled = true
+
+                viewModelScope.launch {
+                    val (freshStats, recipeStat) = coroutineScope {
+                        val statsDef = async { forgeRepository.fetchGlobalStats(allSlugs) }
+                        val recipeStatDef = async { forgeRepository.fetchGlobalRecipeStat(comboKey) }
+                        statsDef.await() to recipeStatDef.await()
+                    }
+                    if (freshStats.isNotEmpty()) {
+                        globalStatsCache.update { it + freshStats }
+                    }
+                    _interactive.update { cur ->
+                        val currentOutcome = cur.latestOutcome
+                        if (currentOutcome != null && currentOutcome.comboKey == comboKey) {
+                            val updatedPrimaryStat = freshStats[existingRecipe.primarySlug] ?: currentOutcome.primary.globalStat
+                            val updatedPrimary = currentOutcome.primary.copy(
+                                globalStat = updatedPrimaryStat,
+                                rarity = RarityTier.fromGlobalStat(updatedPrimaryStat, currentUserId)
+                            )
+                            val updatedBps = currentOutcome.byproducts.map { (bp, isNew) ->
+                                val bpStat = freshStats[bp.element.slug] ?: bp.globalStat
+                                bp.copy(
+                                    globalStat = bpStat,
+                                    rarity = RarityTier.fromGlobalStat(bpStat, currentUserId)
+                                ) to isNew
+                            }
+                            cur.copy(
+                                latestOutcome = currentOutcome.copy(
+                                    primary = updatedPrimary,
+                                    byproducts = updatedBps,
+                                    globalRecipeStat = recipeStat ?: currentOutcome.globalRecipeStat
+                                )
+                            )
+                        } else {
+                            cur
+                        }
+                    }
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    ledgerRepository?.recordSynthesis(
+                        userId = currentUserId,
+                        comboKey = comboKey,
+                        reactants = reactants,
+                        primary = outcome.primary,
+                        byproducts = outcome.byproducts.map { it.first },
+                        condition = recalledCatalyst.legacyCondition,
+                        chamber = chamber,
+                        wasRecalled = true
+                    )
+                }
+                evaluateIncidentsNow(
+                    elements = ready.elements,
+                    lastReactants = reactants,
+                    lastCatalyst = recalledCatalyst,
+                    lastOutcome = outcome,
+                    notifyOs = true
                 )
                 return@launch
             }
@@ -632,7 +842,10 @@ class ForgeViewModel(
                         condition = condition,
                         chamber = chamber,
                         activeWorld = activeWorld,
-                        room = room
+                        room = room,
+                        catalyst = catalyst,
+                        cradleState = cradleState,
+                        equippedRelic = equippedRelic
                     )
                 )
             } else {
@@ -648,6 +861,10 @@ class ForgeViewModel(
                     sqlHistoryDigest = historyDigest,
                     excludedResultName = excludedName,
                     isMutationUpdate = mutateVariant,
+                    catalyst = catalyst,
+                    solarSystemState = solarState,
+                    civilizationCradle = cradleState,
+                    equippedRelic = equippedRelic,
                     onPartialName = { forgedName ->
                         _interactive.update {
                             if (it.isSynthesizing) {
@@ -665,7 +882,10 @@ class ForgeViewModel(
                             condition = condition,
                             chamber = chamber,
                             activeWorld = activeWorld,
-                            room = room
+                            room = room,
+                            catalyst = catalyst,
+                            cradleState = cradleState,
+                            equippedRelic = equippedRelic
                         )
                     )
                 } else {
@@ -689,7 +909,8 @@ class ForgeViewModel(
                         chamber = chamber,
                         room = room,
                         activeWorld = activeWorld,
-                        activeEpoch = progression.currentEpoch.level
+                        activeEpoch = progression.currentEpoch.level,
+                        catalyst = catalyst
                     )
                     persistResult.fold(
                         onSuccess = { outcome ->
@@ -700,16 +921,33 @@ class ForgeViewModel(
                                 }
                             }
                             globalStatsCache.update { it + statsUpdate }
+                            SoundHapticsEngine.playDiscoveryChime(
+                                outcome.primary.isPurpleMythical || outcome.primary.isGoldFirstDiscovery || outcome.primaryIsNew
+                            )
                             applyOutcomeToState(outcome)
-                            ledgerRepository?.recordSynthesis(
-                                userId = currentUserId,
-                                comboKey = comboKey,
-                                reactants = reactants,
-                                primary = outcome.primary,
-                                byproducts = outcome.byproducts.map { it.first },
-                                condition = condition,
-                                chamber = chamber,
-                                wasRecalled = false
+                            viewModelScope.launch(Dispatchers.IO) {
+                                ledgerRepository?.recordSynthesis(
+                                    userId = currentUserId,
+                                    comboKey = comboKey,
+                                    reactants = reactants,
+                                    primary = outcome.primary,
+                                    byproducts = outcome.byproducts.map { it.first },
+                                    condition = condition,
+                                    chamber = chamber,
+                                    wasRecalled = false
+                                )
+                            }
+                            val updatedElements = if (ready.elements.any { it.element.slug == outcome.primary.element.slug }) {
+                                ready.elements
+                            } else {
+                                ready.elements + outcome.primary
+                            }
+                            evaluateIncidentsNow(
+                                elements = updatedElements,
+                                lastReactants = reactants,
+                                lastCatalyst = catalyst,
+                                lastOutcome = outcome,
+                                notifyOs = true
                             )
                             evaluateUnlocksAndDynamicAchievement(
                                 reactants = reactants,
@@ -1031,12 +1269,17 @@ class ForgeViewModel(
             return
         }
 
-        val condition = ForgeCondition.fromId(recipe.condition)
+        val matchedRoom = ForgeRoom.entries.firstOrNull { rm ->
+            rm != ForgeRoom.MAIN && recipe.comboKey.contains("__${rm.id}")
+        } ?: ForgeRoom.MAIN
+        val restoredCatalyst = RoomCatalyst.fromId(recipe.condition, matchedRoom)
+        val condition = restoredCatalyst.legacyCondition
         val matchedChamber = ForgeChamber.entries.firstOrNull { ch ->
             ch != ForgeChamber.MATTER && recipe.comboKey.contains("__${ch.id}")
         } ?: ForgeChamber.MATTER
         val worldMatch = if (matchedChamber == ForgeChamber.CIVILIZATION) {
             val suffix = recipe.comboKey.substringAfter("__civilization__", "")
+                .substringBefore("__")
             suffix.takeIf { it.isNotBlank() }
         } else {
             null
@@ -1052,6 +1295,7 @@ class ForgeViewModel(
             }
             return
         }
+        val targetRoom = if (progression.isRoomUnlocked(matchedRoom)) matchedRoom else _interactive.value.activeRoom
         val targetChamber = if (matchedChamber in progression.currentEpoch.unlockedChambers) {
             matchedChamber
         } else {
@@ -1063,9 +1307,12 @@ class ForgeViewModel(
                 combineMode = rawMode,
                 selectedSlots = resolved.take(rawMode.slotCount),
                 selectedCondition = condition,
+                selectedCatalystByRoom = state.selectedCatalystByRoom + (restoredCatalyst.room to restoredCatalyst),
+                activeRoom = targetRoom,
                 activeChamber = targetChamber,
                 activeWorldSlug = worldMatch ?: state.activeWorldSlug,
                 inspectedElement = null,
+                whatIfPreview = null,
                 transientError = null
             )
         }
@@ -1625,6 +1872,412 @@ class ForgeViewModel(
                     }
                 }
             )
+        }
+    }
+
+    fun toggleTelemetryDrawer() {
+        _interactive.update { it.copy(telemetryDrawerExpanded = !it.telemetryDrawerExpanded) }
+    }
+
+    fun setAudioHapticsEnabled(enabled: Boolean) {
+        SoundHapticsEngine.enabled = enabled
+        _interactive.update { it.copy(audioHapticsEnabled = enabled) }
+        viewModelScope.launch {
+            dossierStore?.setAudioHapticsEnabled(currentUserId, enabled)
+        }
+    }
+
+    fun setQuietIncidentsEnabled(enabled: Boolean) {
+        _interactive.update { it.copy(quietIncidentsEnabled = enabled) }
+        viewModelScope.launch {
+            dossierStore?.setQuietIncidents(currentUserId, enabled)
+        }
+    }
+
+    fun equipPhilosophicalRelic(slug: String?) {
+        _interactive.update { it.copy(equippedRelicSlug = slug) }
+        viewModelScope.launch {
+            dossierStore?.saveEquippedRelicSlug(currentUserId, slug)
+        }
+    }
+
+    fun toggleStarElement(slug: String) {
+        _interactive.update { state ->
+            val next = if (slug in state.starredSlugs) state.starredSlugs - slug else state.starredSlugs + slug
+            state.copy(starredSlugs = next)
+        }
+        viewModelScope.launch {
+            dossierStore?.toggleStarredSlug(currentUserId, slug)
+        }
+    }
+
+    fun selectTrayBucket(bucket: TrayBucket) {
+        _interactive.update { it.copy(selectedTrayBucket = bucket, selectedDynamicTopicTag = null) }
+    }
+
+    fun selectDynamicTopicTag(tag: String?) {
+        _interactive.update { state ->
+            val toggled = if (state.selectedDynamicTopicTag == tag) null else tag
+            state.copy(selectedDynamicTopicTag = toggled)
+        }
+    }
+
+    fun toggleDossierProbeArmed() {
+        _interactive.update { it.copy(isDossierProbeArmed = !it.isDossierProbeArmed) }
+    }
+
+    fun openItemDossier(enriched: EnrichedElement) {
+        _interactive.update { it.copy(isDossierProbeArmed = false) }
+        viewModelScope.launch {
+            val cachedEntity = ledgerRepository?.getItemDossier(enriched.element.slug)
+            val cachedScp = cachedEntity?.let {
+                ScpFieldDossier(
+                    slug = it.slug,
+                    elementName = it.elementName,
+                    containmentClass = it.containmentClass,
+                    observationProtocols = it.observationProtocols,
+                    redactedTelemetry = it.redactedTelemetry,
+                    interceptedLog = it.interceptedLog,
+                    isAnomaly = it.isAnomaly,
+                    generatedByModel = it.generatedByModel,
+                    createdAtMs = it.createdAtMs
+                )
+            }
+            val latestOutcome = _interactive.value.latestOutcome
+            val noteFromOutcome = if (latestOutcome?.primary?.element?.slug == enriched.element.slug &&
+                latestOutcome.novaNote.isNotBlank()
+            ) {
+                latestOutcome.novaNote
+            } else {
+                buildNovaDossierNote(enriched)
+            }
+            val credit = enriched.firstDiscovererLabel ?: "Cataloged by $currentDisplayName"
+            val blurb = ItemDossierBlurb(
+                element = enriched,
+                lore = enriched.element.lore.ifBlank { "Cataloged specimen inside Observatory-09 Crucible." },
+                recipeLineage = enriched.element.recipeFormula.ifBlank { "Primordial Origin" },
+                discoveryCredit = credit,
+                novaFieldNote = noteFromOutcome,
+                scpFile = cachedScp
+            )
+            _interactive.update { it.copy(activeDossierItem = blurb, isGeneratingScpFile = false) }
+        }
+    }
+
+    fun dismissItemDossier() {
+        _interactive.update { it.copy(activeDossierItem = null, isGeneratingScpFile = false) }
+    }
+
+    fun commissionScpFieldFile(enriched: EnrichedElement) {
+        val ready = universeState.value as? UniverseStreamState.Ready ?: return
+        if (_interactive.value.isGeneratingScpFile) return
+        val availableWorlds = ForgeWorlds.availableWorlds(ready.elements)
+        val activeWorld = availableWorlds.firstOrNull { it.slug == _interactive.value.activeWorldSlug }
+            ?: ForgeWorlds.DEFAULT_WORLD
+        val reactantHint = enriched.element.recipeFormula.ifBlank { "Primordial Corner Origin" }
+
+        viewModelScope.launch {
+            _interactive.update { it.copy(isGeneratingScpFile = true) }
+            val result = if (isSandbox && !isOnlineCheck()) {
+                Result.success(
+                    OfflineReactionEngine.buildOfflineScpFieldDossier(
+                        element = enriched,
+                        reactantHint = reactantHint,
+                        activeWorld = activeWorld
+                    )
+                )
+            } else {
+                val aiAttempt = aiRepository.generateScpFieldDossier(
+                    element = enriched,
+                    universeSeed = ready.universe.universeSeed,
+                    activeWorld = activeWorld,
+                    reactantHint = reactantHint
+                )
+                if (isSandbox && aiAttempt.isFailure && isLikelyOfflineFailure(aiAttempt.exceptionOrNull())) {
+                    Result.success(
+                        OfflineReactionEngine.buildOfflineScpFieldDossier(
+                            element = enriched,
+                            reactantHint = reactantHint,
+                            activeWorld = activeWorld
+                        )
+                    )
+                } else {
+                    aiAttempt
+                }
+            }
+            result.fold(
+                onSuccess = { scp ->
+                    ledgerRepository?.saveItemDossier(
+                        ItemDossierEntity(
+                            slug = scp.slug,
+                            elementName = scp.elementName,
+                            containmentClass = scp.containmentClass,
+                            observationProtocols = scp.observationProtocols,
+                            redactedTelemetry = scp.redactedTelemetry,
+                            interceptedLog = scp.interceptedLog,
+                            isAnomaly = scp.isAnomaly,
+                            generatedByModel = scp.generatedByModel,
+                            createdAtMs = scp.createdAtMs
+                        )
+                    )
+                    _interactive.update { st ->
+                        val updatedBlurb = st.activeDossierItem?.takeIf { it.element.element.slug == enriched.element.slug }
+                            ?.copy(scpFile = scp)
+                        st.copy(activeDossierItem = updatedBlurb, isGeneratingScpFile = false)
+                    }
+                },
+                onFailure = { err ->
+                    _interactive.update {
+                        it.copy(
+                            isGeneratingScpFile = false,
+                            transientError = err.localizedMessage ?: "Failed to declassify SCP file."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun computeGhostSlotStatus(): GhostSlotStatus {
+        val ready = universeState.value as? UniverseStreamState.Ready ?: return GhostSlotStatus.EMPTY
+        val state = _interactive.value
+        val reactants = state.selectedSlots.filterNotNull()
+        if (reactants.size < state.combineMode.slotCount) return GhostSlotStatus.EMPTY
+        val catalyst = state.activeCatalyst
+        val hazard = detectPredictedHazard(reactants, catalyst, ready)
+        if (hazard != null) return GhostSlotStatus.HAZARD
+        val comboKey = ForgeIds.buildComboKey(
+            slugs = reactants.map { it.slug },
+            condition = catalyst.legacyCondition,
+            chamber = state.activeChamber,
+            activeWorldSlug = state.activeWorldSlug,
+            room = state.activeRoom,
+            catalyst = catalyst
+        )
+        return if (ready.recipes.any { it.comboKey == comboKey }) GhostSlotStatus.CHARTED else GhostSlotStatus.UNCHARTED
+    }
+
+    fun runWhatIfPreview() {
+        val ready = universeState.value as? UniverseStreamState.Ready ?: return
+        val state = _interactive.value
+        val reactants = state.selectedSlots.filterNotNull()
+        if (reactants.size < 2) {
+            _interactive.update {
+                it.copy(transientError = "Dock at least 2 reactants before running a What If probe.")
+            }
+            return
+        }
+        val catalyst = state.activeCatalyst
+        val comboKey = ForgeIds.buildComboKey(
+            slugs = reactants.map { it.slug },
+            condition = catalyst.legacyCondition,
+            chamber = state.activeChamber,
+            activeWorldSlug = state.activeWorldSlug,
+            room = state.activeRoom,
+            catalyst = catalyst
+        )
+        val known = ready.recipes.firstOrNull { it.comboKey == comboKey }
+        val hazard = detectPredictedHazard(reactants, catalyst, ready)
+        val advice = when {
+            hazard != null -> "Caution: ${hazard.second} Proceeding may trigger Bureau Incident ${hazard.first}."
+            known != null -> "Already charted -> yields ${known.primaryEmoji} ${known.primaryName}. Try Mutate Variant or another catalyst for a fresh outcome!"
+            else -> "Uncharted combination under ${catalyst.label}! Safe to synthesize — no planetary wipe hazards detected."
+        }
+        _interactive.update {
+            it.copy(
+                whatIfPreview = WhatIfPreview(
+                    reactantNames = reactants.map { r -> r.name },
+                    catalystLabel = catalyst.label,
+                    isKnown = known != null,
+                    knownResultName = known?.primaryName,
+                    knownResultEmoji = known?.primaryEmoji,
+                    hazardWarning = hazard?.second,
+                    predictedIncidentCode = hazard?.first,
+                    adviceText = advice
+                )
+            )
+        }
+    }
+
+    fun dismissWhatIfPreview() {
+        _interactive.update { it.copy(whatIfPreview = null) }
+    }
+
+    fun commissionCurrentSolarSystem(customName: String? = null) {
+        val ready = universeState.value as? UniverseStreamState.Ready ?: return
+        val state = _interactive.value
+        val excludedSlugs = state.commissionedSystems.flatMap { it.archivedSlugs }.toSet()
+        val solar = SolarSystemEvaluator.evaluate(ready.elements, excludedSlugs)
+        if (!solar.canCommissionSystem) {
+            _interactive.update {
+                it.copy(transientError = "Requires at least 1 Star and 1 Goldilocks Planet to commission a Star Chart.")
+            }
+            return
+        }
+        val star = solar.stars.first()
+        val goldilocks = solar.goldilocksPlanets.first()
+        val progression = CosmicProgressionEvaluator.evaluate(ready.elements, ready.recipes)
+        val systemIndex = state.commissionedSystems.size + 1
+        val systemName = customName?.trim()?.take(36)?.takeIf { it.isNotBlank() }
+            ?: "${star.element.name} System #${systemIndex}"
+        val archivedSlugs = (solar.stars.map { it.element.slug } + solar.planets.map { it.element.element.slug }).distinct()
+        val notableIncident = state.incidents.firstOrNull { it.isActive || it.isResolved }?.spec?.title
+        val system = CommissionedStarSystem(
+            id = "sys_${System.currentTimeMillis()}",
+            name = systemName,
+            starName = star.element.name,
+            starEmoji = star.element.emoji,
+            goldilocksPlanetName = goldilocks.element.element.name,
+            goldilocksPlanetEmoji = goldilocks.element.element.emoji,
+            planetCount = solar.planets.size,
+            shieldedBiosphere = solar.shieldedBiosphere,
+            dominantSpecies = progression.foundingSentientBeing?.name,
+            notableIncident = notableIncident,
+            archivedSlugs = archivedSlugs
+        )
+        val nextSystems = listOf(system) + state.commissionedSystems
+        _interactive.update { it.copy(commissionedSystems = nextSystems, transientError = null) }
+        viewModelScope.launch {
+            dossierStore?.saveCommissionedSystem(currentUserId, system)
+        }
+        evaluateIncidentsNow(
+            elements = ready.elements,
+            lastReactants = lastReactionReactants,
+            lastCatalyst = lastReactionCatalyst,
+            lastOutcome = state.latestOutcome,
+            notifyOs = false,
+            commissionedOverride = nextSystems
+        )
+    }
+
+    fun dismissIncidentBanner() {
+        _interactive.update { it.copy(activeIncidentBanner = null) }
+    }
+
+    fun consumePendingOsNotification(code: String) {
+        val current = persistedIncidentStates[code]
+        if (current != null && !current.notifiedOs) {
+            val updatedMap = persistedIncidentStates.toMutableMap()
+            updatedMap[code] = current.copy(notifiedOs = true)
+            persistedIncidentStates = updatedMap
+            val list = updatedMap.values.toList()
+            viewModelScope.launch {
+                dossierStore?.saveIncidentStates(currentUserId, list)
+            }
+        }
+        _interactive.update { st ->
+            st.copy(
+                pendingOsIncidentNotification = st.pendingOsIncidentNotification?.takeIf { it.code != code }
+            )
+        }
+    }
+
+    fun setPacketSheetVisible(visible: Boolean) {
+        _interactive.update { it.copy(showPacketSheet = visible) }
+    }
+
+    fun setMuseumSheetVisible(visible: Boolean) {
+        _interactive.update { it.copy(showMuseumSheet = visible) }
+    }
+
+    private fun detectPredictedHazard(
+        reactants: List<DiscoveredElement>,
+        catalyst: RoomCatalyst,
+        ready: UniverseStreamState.Ready
+    ): Pair<String, String>? {
+        val progression = CosmicProgressionEvaluator.evaluate(ready.elements, ready.recipes)
+        val cradle = CivilizationCradleEvaluator.evaluate(ready.elements, progression)
+        if (_interactive.value.activeRoom == ForgeRoom.CIVILIZATION &&
+            CivilizationCradleEvaluator.isPrematureGovernanceAttempt(reactants, catalyst, cradle)
+        ) {
+            return "INC-219" to "Premature governance before Subsistence + Shelter causes Anarchy."
+        }
+        val texts = reactants.map { "${it.slug} ${it.name}".lowercase() }
+        val hasFood = texts.any { t ->
+            listOf("food", "bread", "cake", "meat", "fruit", "soup", "cheese", "fish", "coffee", "tea").any { t.contains(it) }
+        }
+        val hasVoid = texts.any { t ->
+            listOf("void", "black_hole", "singularity", "antimatter", "oblivion").any { t.contains(it) }
+        }
+        if (hasFood && hasVoid) {
+            return "INC-307" to "Mixing snacks with Void/Black Hole risks a Culinary Singularity."
+        }
+        if (reactants.size >= 5 && (catalyst == RoomCatalyst.MAIN_CHAOS || catalyst == RoomCatalyst.CIV_EXISTENTIAL_CRISIS)) {
+            return "INC-404" to "5 reactants under Chaos/Crisis triggers a Causality Pileup."
+        }
+        val excluded = _interactive.value.commissionedSystems.flatMap { it.archivedSlugs }.toSet()
+        val solar = SolarSystemEvaluator.evaluate(ready.elements, excluded)
+        if (_interactive.value.activeRoom == ForgeRoom.SOLAR_SYSTEM &&
+            solar.stars.isNotEmpty() &&
+            texts.any { it.contains("star") || it.contains("sun") }
+        ) {
+            return "INC-104" to "Active orbital bay already hosts a Star (double-booking alert)."
+        }
+        return null
+    }
+
+    private fun evaluateIncidentsNow(
+        elements: List<EnrichedElement>,
+        lastReactants: List<DiscoveredElement>,
+        lastCatalyst: RoomCatalyst?,
+        lastOutcome: ReactionOutcome?,
+        notifyOs: Boolean,
+        commissionedOverride: List<CommissionedStarSystem>? = null
+    ) {
+        val state = _interactive.value
+        val systems = commissionedOverride ?: state.commissionedSystems
+        val excluded = systems.flatMap { it.archivedSlugs }.toSet()
+        val solarState = SolarSystemEvaluator.evaluate(elements, excluded)
+        val progression = CosmicProgressionEvaluator.evaluate(elements, emptyList())
+        val cradle = CivilizationCradleEvaluator.evaluate(elements, progression)
+
+        val previousMap = persistedIncidentStates
+        val (evaluatedItems, nextStatesList) = BureauIncidentMonitor.evaluate(
+            context = BureauIncidentMonitor.EvaluationContext(
+                elements = elements,
+                solarState = solarState,
+                cradle = cradle,
+                lastReactants = lastReactants,
+                lastCatalyst = lastCatalyst,
+                lastOutcome = lastOutcome,
+                commissionedSystems = systems
+            ),
+            previousStates = previousMap
+        )
+        persistedIncidentStates = nextStatesList.associateBy { it.code }
+        if (nextStatesList.isNotEmpty()) {
+            viewModelScope.launch {
+                dossierStore?.saveIncidentStates(currentUserId, nextStatesList)
+            }
+        }
+
+        val newlyTriggered = evaluatedItems.firstOrNull { item ->
+            item.isActive && previousMap[item.spec.code]?.triggered != true
+        }
+        if (newlyTriggered != null && notifyOs) {
+            SoundHapticsEngine.playIncidentBeep()
+        }
+        val shouldQueueOs = notifyOs && !state.quietIncidentsEnabled && newlyTriggered != null && !newlyTriggered.notifiedOs
+        _interactive.update { st ->
+            st.copy(
+                incidents = evaluatedItems,
+                activeIncidentBanner = if (newlyTriggered != null && notifyOs) newlyTriggered.spec else st.activeIncidentBanner,
+                pendingOsIncidentNotification = if (shouldQueueOs) newlyTriggered?.spec else st.pendingOsIncidentNotification
+            )
+        }
+    }
+
+    private fun buildNovaDossierNote(enriched: EnrichedElement): String {
+        val name = enriched.element.name
+        return when {
+            enriched.element.slug.contains("bipedal_fish") ->
+                "Still legally required to swim every ten minutes because gills, despite impeccable footwear."
+            enriched.isPurpleMythical ->
+                "Uncharted anomaly—Bureau archivists cleared the Gold-trim naming plaque for your signature."
+            enriched.isGoldFirstDiscovery ->
+                "Authentic phenomenon logged first on your watch; Observatory telemetry is glowing."
+            else ->
+                "Cataloged '$name' cleanly under Observatory-09 protocols."
         }
     }
 

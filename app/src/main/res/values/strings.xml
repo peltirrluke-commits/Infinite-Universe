@@ -12,4 +12,11 @@
     <string name="room_civilization">Civilization</string>
     <string name="room_concepts">Words &amp; Concepts</string>
     <string name="sandbox_telemetry_badge">Sandbox Mode (Unattested Build)</string>
+    <string name="action_what_if">What If</string>
+    <string name="action_dossier_probe">Dossier</string>
+    <string name="action_museum">Museum</string>
+    <string name="action_packet">Packet</string>
+    <string name="action_share_postcard">Share Postcard</string>
+    <string name="commission_new_system">Commission New System</string>
+    <string name="bureau_incidents_title">Bureau Incident Reports</string>
 </resources>

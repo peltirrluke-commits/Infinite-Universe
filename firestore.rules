@@ -32,7 +32,12 @@ service cloud.firestore {
     }
 
     function isValidCondition(cond) {
-      return cond in ['ambient', 'cryo', 'stellar_heat', 'high_pressure', 'quantum_chaos'];
+      return cond in [
+        'ambient', 'cryo', 'stellar_heat', 'high_pressure', 'quantum_chaos',
+        'solar_tidal_lock', 'solar_solar_flare', 'solar_orbital_resonance', 'solar_nebular_accretion',
+        'civ_scarcity', 'civ_surplus', 'civ_trade_route', 'civ_bureaucratic_audit', 'civ_existential_crisis',
+        'words_literal', 'words_metaphor', 'words_sarcasm', 'words_axiom', 'words_propaganda'
+      ];
     }
 
     function isValidDirection(dir) {

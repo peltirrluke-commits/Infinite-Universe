@@ -3,16 +3,24 @@ package com.example.data
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.example.model.CivilizationCradleEvaluator
+import com.example.model.CivilizationCradleState
 import com.example.model.DetectorTelemetry
 import com.example.model.DiscoveredElement
 import com.example.model.DynamicAchievement
+import com.example.model.EnrichedElement
 import com.example.model.ForgeChamber
 import com.example.model.ForgeCondition
 import com.example.model.ForgeIds
 import com.example.model.ForgeRoom
 import com.example.model.ForgeWorlds
+import com.example.model.PhilosophicalRelicEvaluator
+import com.example.model.ReactionAnimationType
+import com.example.model.ReactionChoreographyEvaluator
 import com.example.model.ReactionDirection
+import com.example.model.RoomCatalyst
 import com.example.model.ScaleTier
+import com.example.model.ScpFieldDossier
 import com.example.model.SynthesisDraft
 import com.example.model.SynthesizedItemDraft
 import com.example.model.WorldProfile
@@ -33,60 +41,128 @@ object OfflineReactionEngine {
         condition: ForgeCondition,
         chamber: ForgeChamber = ForgeChamber.MATTER,
         activeWorld: WorldProfile = ForgeWorlds.DEFAULT_WORLD,
-        room: ForgeRoom = ForgeRoom.MAIN
+        room: ForgeRoom = ForgeRoom.MAIN,
+        catalyst: RoomCatalyst = RoomCatalyst.fromLegacyCondition(condition, room),
+        cradleState: CivilizationCradleState? = null,
+        equippedRelic: DiscoveredElement? = null
     ): SynthesisDraft {
         val slugs = reactants.map { ForgeIds.slugify(it.slug.ifBlank { it.name }) }.sorted()
         val key = slugs.joinToString("+")
 
-        val rawDraft = matchKnownOfflineReaction(key, slugs, condition, chamber, activeWorld, room)
-            ?: reactants.firstOrNull { it.tags.contains("relic") || it.tags.contains("upgrade") }?.let { relicReactant ->
-                val baseReactant = reactants.firstOrNull { it.slug != relicReactant.slug } ?: reactants.first()
-                synthesizeRelicUpgrade(baseReactant, relicReactant)
+        val rawDraft = when {
+            room == ForgeRoom.CIVILIZATION &&
+                cradleState != null &&
+                CivilizationCradleEvaluator.isPrematureGovernanceAttempt(reactants, catalyst, cradleState) -> {
+                SynthesisDraft(
+                    primary = SynthesizedItemDraft(
+                        slug = "anarchy",
+                        name = "Anarchy",
+                        symbolOrFormula = "Ⓐ",
+                        emoji = "🏴",
+                        scaleTier = ScaleTier.CIVILIZATION,
+                        lore = "Trying to pass laws and tax audits before inventing Farming or Shelter leaves citizens tossing forms into a bonfire.",
+                        tags = ForgeWorlds.withWorldTag(listOf("civilization", "anarchy", "humor"), activeWorld.slug),
+                        isRealWorldConcept = true
+                    ),
+                    byproducts = listOf(
+                        SynthesizedItemDraft("confused_grunting", "Confused Grunting", "?!", "🗣️", ScaleTier.CONSCIOUSNESS, "Bureaucratic bewilderment.", listOf("concept", "humor"))
+                    ),
+                    chainSteps = listOf("Premature Audit", "No Lunch or Roof", "Anarchy"),
+                    reactionDirection = ReactionDirection.EMERGE,
+                    reactionExplanation = "Governance fails hilariously before Subsistence and Shelter/Tools exist.",
+                    novaNote = "Filing tax audits before agriculture is bold, if mildly flammable."
+                )
             }
-            ?: run {
-                val isDecay = condition == ForgeCondition.QUANTUM_CHAOS ||
-                    chamber == ForgeChamber.PARADOX ||
-                    slugs.contains("void") ||
-                    slugs.any { it.contains("oganesson") || it.contains("uranium") || it.contains("plutonium") }
-
-                if (isDecay && (chamber == ForgeChamber.MATTER || chamber == ForgeChamber.PARADOX)) {
-                    val lead = SynthesizedItemDraft(
-                        slug = "lead",
-                        name = "Lead",
-                        symbolOrFormula = "Pb (82)",
-                        emoji = "🪨",
-                        scaleTier = ScaleTier.ATOM,
-                        lore = "Dense stable metal reached after unstable heavy nuclei cascade down through rapid radioactive decay.",
-                        tags = listOf("offline", "decay", "stable")
-                    )
-                    val helium = SynthesizedItemDraft(
-                        slug = "helium_4",
-                        name = "Helium-4",
-                        symbolOrFormula = "⁴He",
-                        emoji = "🎈",
-                        scaleTier = ScaleTier.ATOM,
-                        lore = "Alpha particle emitted during heavy nuclear decay.",
-                        tags = listOf("alpha", "noble")
-                    )
-                    SynthesisDraft(
-                        primary = lead,
-                        byproducts = listOf(helium),
-                        chainSteps = listOf(reactants.first().name, "Radium-226", "Lead (82)"),
-                        reactionDirection = ReactionDirection.DECAY,
-                        reactionExplanation = "Unstable energy triggers a rapid decay cascade down to stable Lead (Pb, 82), venting Helium-4."
-                    )
-                } else {
-                    chamberFallback(reactants, condition, chamber, activeWorld)
+            else -> matchKnownOfflineReaction(key, slugs, condition, chamber, activeWorld, room, catalyst)
+                ?: matchRoomCatalystAndConceptReactions(reactants, slugs, catalyst, chamber, activeWorld, room)
+                ?: reactants.firstOrNull { it.tags.contains("relic") || it.tags.contains("upgrade") }?.let { relicReactant ->
+                    val baseReactant = reactants.firstOrNull { it.slug != relicReactant.slug } ?: reactants.first()
+                    synthesizeRelicUpgrade(baseReactant, relicReactant)
                 }
-            }
+                ?: run {
+                    val isDecay = condition == ForgeCondition.QUANTUM_CHAOS ||
+                        chamber == ForgeChamber.PARADOX ||
+                        slugs.contains("void") ||
+                        slugs.any { it.contains("oganesson") || it.contains("uranium") || it.contains("plutonium") }
 
+                    if (isDecay && (chamber == ForgeChamber.MATTER || chamber == ForgeChamber.PARADOX)) {
+                        val lead = SynthesizedItemDraft(
+                            slug = "lead",
+                            name = "Lead",
+                            symbolOrFormula = "Pb (82)",
+                            emoji = "🪨",
+                            scaleTier = ScaleTier.ATOM,
+                            lore = "Dense stable metal reached after unstable heavy nuclei cascade down through rapid radioactive decay.",
+                            tags = listOf("offline", "decay", "stable")
+                        )
+                        val helium = SynthesizedItemDraft(
+                            slug = "helium_4",
+                            name = "Helium-4",
+                            symbolOrFormula = "⁴He",
+                            emoji = "🎈",
+                            scaleTier = ScaleTier.ATOM,
+                            lore = "Alpha particle emitted during heavy nuclear decay.",
+                            tags = listOf("alpha", "noble")
+                        )
+                        SynthesisDraft(
+                            primary = lead,
+                            byproducts = listOf(helium),
+                            chainSteps = listOf(reactants.first().name, "Radium-226", "Lead (82)"),
+                            reactionDirection = ReactionDirection.DECAY,
+                            reactionExplanation = "Unstable energy triggers a rapid decay cascade down to stable Lead (Pb, 82), venting Helium-4."
+                        )
+                    } else {
+                        chamberFallback(reactants, condition, chamber, activeWorld, catalyst, equippedRelic)
+                    }
+                }
+        }
+
+        val resolvedAnim = rawDraft.animationType ?: ReactionChoreographyEvaluator.classify(
+            reactants = reactants,
+            catalyst = catalyst,
+            room = room,
+            resultScale = rawDraft.primary.scaleTier,
+            direction = rawDraft.reactionDirection
+        )
+        val resolvedNote = rawDraft.novaNote.ifBlank {
+            "Cataloged ${rawDraft.primary.name} under ${catalyst.label} telemetry."
+        }
         return rawDraft.copy(
             detectorTelemetry = DetectorTelemetry.deterministicFor(
                 slug = rawDraft.primary.slug,
                 direction = rawDraft.reactionDirection,
                 condition = condition,
                 reactantCount = reactants.size
-            )
+            ),
+            animationType = resolvedAnim,
+            novaNote = resolvedNote
+        )
+    }
+
+    fun buildOfflineScpFieldDossier(
+        element: EnrichedElement,
+        reactantHint: String,
+        activeWorld: WorldProfile
+    ): ScpFieldDossier {
+        val el = element.element
+        val containmentClass = when {
+            element.isPurpleMythical || el.scaleTier == ScaleTier.COSMIC.id -> "KETER"
+            el.reactionDirection == ReactionDirection.DECAY.id -> "EUCLID"
+            element.isGoldFirstDiscovery -> "THAUMIEL"
+            else -> "SAFE"
+        }
+        val protocols = "Specimen '${el.name}' (${el.symbolOrFormula.ifBlank { "unindexed" }}) must remain calibrated inside ${activeWorld.name} containment trays. Lineage trace ($reactantHint) should not be exposed to unauthorized Chaos runs."
+        val telemetry = "Spectral Mass: ${el.scaleTier.uppercase()} | Global Discovery Rank: #${element.globalCount} | Anomaly Drift: [REDACTED - OBSERVATORY CLEARANCE]."
+        val log = "INTERCEPTED MEMO (NOVA // BAY-09): \"Recorded ${el.name} behaving within 94% of physical law—minus the part where someone tried to label it '${if (el.coinedByPlayer) el.name else "lunch"}' before calibration.\""
+        return ScpFieldDossier(
+            slug = el.slug,
+            elementName = el.name,
+            containmentClass = containmentClass,
+            observationProtocols = protocols,
+            redactedTelemetry = telemetry,
+            interceptedLog = log,
+            isAnomaly = element.isPurpleMythical || containmentClass == "KETER",
+            generatedByModel = "offline-bureau-archive"
         )
     }
 
@@ -200,7 +276,9 @@ object OfflineReactionEngine {
         reactants: List<DiscoveredElement>,
         condition: ForgeCondition,
         chamber: ForgeChamber,
-        activeWorld: WorldProfile
+        activeWorld: WorldProfile,
+        catalyst: RoomCatalyst = RoomCatalyst.fromLegacyCondition(condition, ForgeRoom.MAIN),
+        equippedRelic: DiscoveredElement? = null
     ): SynthesisDraft {
         val baseWord = reactants.firstOrNull()?.name?.substringBefore(" ")?.take(12) ?: "Aether"
         val secondWord = reactants.getOrNull(1)?.name?.substringBefore(" ")?.take(12) ?: "Core"
@@ -399,18 +477,21 @@ object OfflineReactionEngine {
             }
 
             ForgeChamber.MATTER -> {
-                val prefix = when (condition) {
-                    ForgeCondition.CRYO -> "Cryo"
-                    ForgeCondition.STELLAR_HEAT -> "Plasma"
-                    ForgeCondition.HIGH_PRESSURE -> "Dense"
-                    ForgeCondition.QUANTUM_CHAOS -> "Quantum"
-                    ForgeCondition.AMBIENT -> "Bonded"
+                val relicPrefix = equippedRelic?.name?.substringBefore(" ")?.take(10)
+                val prefix = when {
+                    relicPrefix != null -> relicPrefix
+                    condition == ForgeCondition.CRYO -> "Cryo"
+                    condition == ForgeCondition.STELLAR_HEAT -> "Plasma"
+                    condition == ForgeCondition.HIGH_PRESSURE -> "Dense"
+                    condition == ForgeCondition.QUANTUM_CHAOS -> "Quantum"
+                    else -> "Bonded"
                 }
                 val resultName = "$prefix $baseWord".take(28).trim()
                 val maxScale = reactants.maxOfOrNull { ScaleTier.fromId(it.scaleTier).order } ?: 1
                 val nextOrder = minOf(maxScale + 1, ScaleTier.COSMIC.order)
                 val nextScale = ScaleTier.entries.first { it.order == nextOrder }
-                val lore = "Synthesized offline in your Local Sandbox from $baseWord + $secondWord under ${condition.label}."
+                val relicNote = equippedRelic?.let { " guided by ${it.name}" }.orEmpty()
+                val lore = "Synthesized offline in your Local Sandbox from $baseWord + $secondWord under ${catalyst.label}$relicNote."
                 SynthesisDraft(
                     primary = SynthesizedItemDraft(
                         slug = ForgeIds.slugify(resultName),
@@ -440,13 +521,209 @@ object OfflineReactionEngine {
         }
     }
 
+    private fun matchRoomCatalystAndConceptReactions(
+        reactants: List<DiscoveredElement>,
+        slugs: List<String>,
+        catalyst: RoomCatalyst,
+        chamber: ForgeChamber,
+        activeWorld: WorldProfile,
+        room: ForgeRoom
+    ): SynthesisDraft? {
+        // 1. Philosophical Relic minting: 2 abstract concepts in Words & Concepts
+        val abstractReactants = reactants.filter { PhilosophicalRelicEvaluator.isAbstractConcept(it) }
+        if (room == ForgeRoom.CONCEPTS && abstractReactants.size >= 2) {
+            val firstWord = abstractReactants[0].name.substringBefore(" ").take(12)
+            val relicName = when (catalyst) {
+                RoomCatalyst.WORDS_SARCASM -> "Irony Axiom"
+                RoomCatalyst.WORDS_METAPHOR -> "Poetic Ethos"
+                RoomCatalyst.WORDS_PROPAGANDA -> "Civic Doctrine"
+                else -> "$firstWord Theorem"
+            }
+            val lore = "Philosophical Relic distilled from ${abstractReactants[0].name} & ${abstractReactants[1].name} under ${catalyst.label}; equip in The Lab's 5th slot."
+            return SynthesisDraft(
+                primary = SynthesizedItemDraft(
+                    slug = ForgeIds.slugify("axiom_$relicName"),
+                    name = relicName,
+                    symbolOrFormula = "⊢",
+                    emoji = "📜",
+                    scaleTier = ScaleTier.CONSCIOUSNESS,
+                    lore = lore,
+                    tags = listOf("philosophical_relic", "relic", "concept", "philosophy"),
+                    isRealWorldConcept = false
+                ),
+                byproducts = emptyList(),
+                chainSteps = listOf(abstractReactants[0].name, abstractReactants[1].name, relicName),
+                reactionDirection = ReactionDirection.ASCEND,
+                reactionExplanation = lore,
+                novaNote = "Minted a Philosophical Relic! Slot it into The Lab's 5th bay to warp physics."
+            )
+        }
+
+        // 2. Caveman Grunts Concept Extraction
+        if (slugs.contains("caveman_grunts")) {
+            return when {
+                slugs.any { it.contains("fire") || it.contains("plasma") || it.contains("thermal") } -> SynthesisDraft(
+                    primary = SynthesizedItemDraft(
+                        slug = "warmth",
+                        name = "Warmth",
+                        symbolOrFormula = "ΔQ+",
+                        emoji = "🔥",
+                        scaleTier = ScaleTier.CONSCIOUSNESS,
+                        lore = "Cozy abstract concept extracted when early voices gathered safely beside fire.",
+                        tags = listOf("concept", "feeling", "language"),
+                        isRealWorldConcept = true
+                    ),
+                    byproducts = emptyList(),
+                    chainSteps = listOf("Caveman Grunts", "Hearth Fire", "Warmth"),
+                    reactionDirection = ReactionDirection.EMERGE,
+                    reactionExplanation = "Caveman Grunts + Fire extracts the abstract concept of Warmth."
+                )
+                slugs.any { it.contains("void") || it.contains("black_hole") || it.contains("dark_matter") } -> SynthesisDraft(
+                    primary = SynthesizedItemDraft(
+                        slug = "inevitability",
+                        name = "Inevitability",
+                        symbolOrFormula = "∞→",
+                        emoji = "⏳",
+                        scaleTier = ScaleTier.CONSCIOUSNESS,
+                        lore = "Sober realization extracted after staring directly into curved spacetime for too long.",
+                        tags = listOf("concept", "philosophy", "cosmic"),
+                        isRealWorldConcept = true
+                    ),
+                    byproducts = emptyList(),
+                    chainSteps = listOf("Caveman Grunts", "Event Horizon", "Inevitability"),
+                    reactionDirection = ReactionDirection.EMERGE,
+                    reactionExplanation = "Confronting the Void turns raw grunts into Inevitability."
+                )
+                else -> null
+            }
+        }
+
+        // 3. Solar System Shielded Biosphere helpers (Moon & Magnetic Field)
+        if (room == ForgeRoom.SOLAR_SYSTEM || chamber == ForgeChamber.COSMOS) {
+            if (slugs.any { it.contains("earth") || it.contains("planet") || it.contains("world") } &&
+                slugs.any { it == "stone" || it == "matter" } &&
+                catalyst == RoomCatalyst.SOLAR_ORBITAL_RESONANCE
+            ) {
+                return SynthesisDraft(
+                    primary = SynthesizedItemDraft(
+                        slug = "moon",
+                        name = "Moon",
+                        symbolOrFormula = "☾",
+                        emoji = "🌕",
+                        scaleTier = ScaleTier.PLANET,
+                        lore = "Tidally stabilizing natural satellite shielding its host planet's axial tilt and tides.",
+                        tags = listOf("planet", "moon", "shield"),
+                        isRealWorldConcept = true
+                    ),
+                    byproducts = emptyList(),
+                    chainSteps = listOf("Giant Impact", "Debris Ring", "Moon"),
+                    reactionDirection = ReactionDirection.ASCEND,
+                    reactionExplanation = "Resonant debris coalesces into a stabilizing Moon!"
+                )
+            }
+            if (catalyst == RoomCatalyst.SOLAR_TIDAL_LOCK && slugs.any { it.contains("world") || it == "earth" || it == "stone" }) {
+                return SynthesisDraft(
+                    primary = SynthesizedItemDraft(
+                        slug = "eyeball_world",
+                        name = "Eyeball World",
+                        symbolOrFormula = "👁️⊕",
+                        emoji = "🧿",
+                        scaleTier = ScaleTier.PLANET,
+                        lore = "Tidally locked planet with a permanent scorching pupil sea facing its star and icy dawn ring.",
+                        tags = listOf("planet", "habitable", "tidal_lock"),
+                        isRealWorldConcept = true
+                    ),
+                    byproducts = emptyList(),
+                    chainSteps = listOf("Orbit", "Tidal Lock", "Eyeball World"),
+                    reactionDirection = ReactionDirection.EMERGE,
+                    reactionExplanation = "Tidal Lock freezes one face and cooks the other into an Eyeball World."
+                )
+            }
+            if (catalyst == RoomCatalyst.SOLAR_FLARE && slugs.any { it == "matter" || it == "iron" || it == "stone" || it == "earth" }) {
+                return SynthesisDraft(
+                    primary = SynthesizedItemDraft(
+                        slug = "magnetic_field",
+                        name = "Magnetic Field",
+                        symbolOrFormula = "B⃗",
+                        emoji = "🧲",
+                        scaleTier = ScaleTier.COSMIC,
+                        lore = "Spinning planetary dynamo deflecting lethal solar flares into luminous polar aurorae.",
+                        tags = listOf("shield", "cosmos", "magnetosphere"),
+                        isRealWorldConcept = true
+                    ),
+                    byproducts = listOf(SynthesizedItemDraft("aurora", "Aurora", "✨", "🌌", ScaleTier.MATERIAL, "Ionized polar curtains.", listOf("plasma"))),
+                    chainSteps = listOf("Molten Core", "Solar Flare Test", "Magnetic Field"),
+                    reactionDirection = ReactionDirection.ASCEND,
+                    reactionExplanation = "Solar radiation pressures awaken a shielding Magnetic Field."
+                )
+            }
+        }
+
+        // 4. Civilization Catalyst variations
+        if (room == ForgeRoom.CIVILIZATION || chamber == ForgeChamber.CIVILIZATION) {
+            return when (catalyst) {
+                RoomCatalyst.CIV_SCARCITY -> SynthesisDraft(
+                    primary = SynthesizedItemDraft(
+                        slug = "dreadnought",
+                        name = "Dreadnought",
+                        symbolOrFormula = "🛡️",
+                        emoji = "🚢",
+                        scaleTier = ScaleTier.CIVILIZATION,
+                        lore = "Armored resource-era vessel forged when survival demands maximum leverage.",
+                        tags = ForgeWorlds.withWorldTag(listOf("civilization", "scarcity"), activeWorld.slug),
+                        isRealWorldConcept = true
+                    ),
+                    byproducts = emptyList(),
+                    chainSteps = listOf("Scarcity", "Smelted Alloy", "Dreadnought"),
+                    reactionDirection = ReactionDirection.ASCEND,
+                    reactionExplanation = "Scarcity bends raw industry toward a fortified Dreadnought."
+                )
+                RoomCatalyst.CIV_BUREAUCRATIC_AUDIT -> SynthesisDraft(
+                    primary = SynthesizedItemDraft(
+                        slug = "tax_code",
+                        name = "Tax Code",
+                        symbolOrFormula = "§1040",
+                        emoji = "📑",
+                        scaleTier = ScaleTier.CIVILIZATION,
+                        lore = "Nine-volume compliance binder explaining how to fill out Annex B without crying.",
+                        tags = ForgeWorlds.withWorldTag(listOf("civilization", "law", "bureaucracy"), activeWorld.slug),
+                        isRealWorldConcept = true
+                    ),
+                    byproducts = emptyList(),
+                    chainSteps = listOf("Audit", "Ledger", "Tax Code"),
+                    reactionDirection = ReactionDirection.EMERGE,
+                    reactionExplanation = "Bureaucratic Audit converts everyday tools into a formal Tax Code."
+                )
+                RoomCatalyst.CIV_TRADE_ROUTE -> SynthesisDraft(
+                    primary = SynthesizedItemDraft(
+                        slug = "spice_caravan",
+                        name = "Trade Caravan",
+                        symbolOrFormula = "⚖️",
+                        emoji = "🐫",
+                        scaleTier = ScaleTier.CIVILIZATION,
+                        lore = "Connected overland corridor exchanging surplus tools, maps, and stories across settlements.",
+                        tags = ForgeWorlds.withWorldTag(listOf("civilization", "trade"), activeWorld.slug),
+                        isRealWorldConcept = true
+                    ),
+                    byproducts = emptyList(),
+                    chainSteps = listOf("Surplus", "Road", "Trade Caravan"),
+                    reactionDirection = ReactionDirection.ASCEND,
+                    reactionExplanation = "Open Trade Routes link distant outposts cleanly."
+                )
+                else -> null
+            }
+        }
+        return null
+    }
+
     private fun matchKnownOfflineReaction(
         sortedKey: String,
         slugs: List<String>,
         condition: ForgeCondition,
         chamber: ForgeChamber,
         activeWorld: WorldProfile,
-        room: ForgeRoom = ForgeRoom.MAIN
+        room: ForgeRoom = ForgeRoom.MAIN,
+        catalyst: RoomCatalyst = RoomCatalyst.fromLegacyCondition(condition, room)
     ): SynthesisDraft? {
         return when {
             sortedKey == "human+oxygen" || (sortedKey == "breath+void" && chamber == ForgeChamber.CONSCIOUSNESS) -> {

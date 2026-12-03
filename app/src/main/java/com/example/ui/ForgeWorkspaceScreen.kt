@@ -36,7 +36,9 @@ import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Public
@@ -44,6 +46,8 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -75,16 +79,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import com.example.R
 import com.example.model.BureauDossierEvaluator
+import com.example.model.CivilizationCradleEvaluator
 import com.example.model.ClearanceRank
 import com.example.model.CodexOrganizer
 import com.example.model.CombineMode
@@ -97,14 +105,21 @@ import com.example.model.EvolutionMetrics
 import com.example.model.ForgeChamber
 import com.example.model.ForgeCondition
 import com.example.model.ForgeWorlds
+import com.example.model.GhostSlotStatus
 import com.example.model.IndexedDiscovery
 import com.example.model.InterplanetaryStatus
+import com.example.model.PhilosophicalRelicEvaluator
 import com.example.model.ProgressionSnapshot
 import com.example.model.RarityTier
+import com.example.model.ReactionAnimationType
 import com.example.model.ReactionOutcome
+import com.example.model.RoomCatalyst
 import com.example.model.ScaleTier
+import com.example.model.SolarSystemEvaluator
+import com.example.model.TrayBucket
 import com.example.model.UserUniverse
 import com.example.model.WorldProfile
+import com.example.platform.SoundHapticsEngine
 import com.example.ui.theme.AstralViolet
 import com.example.ui.theme.CosmicOutline
 import com.example.ui.theme.CosmicOutlineBright
@@ -127,8 +142,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import com.example.model.ForgeRoom
-import com.example.model.SolarOrbitBand
-import com.example.model.SolarSystemState
 import com.example.ui.theme.FirstDiscoveryGold
 import com.example.ui.theme.MythicalPurple
 import kotlinx.coroutines.launch
@@ -141,6 +154,7 @@ fun ForgeWorkspaceScreen(
     recipes: List<CraftRecipe> = emptyList(),
     interactive: ForgeInteractiveState,
     isUnattestedSandbox: Boolean = false,
+    ghostSlotStatus: GhostSlotStatus = GhostSlotStatus.EMPTY,
     onSelectRoom: (ForgeRoom) -> Unit = {},
     onSelectChamber: (ForgeChamber) -> Unit,
     onSelectActiveWorld: (String) -> Unit,
@@ -151,6 +165,7 @@ fun ForgeWorkspaceScreen(
     onSparkRandomCombo: () -> Unit,
     onSetCombineMode: (CombineMode) -> Unit,
     onSelectCondition: (ForgeCondition) -> Unit,
+    onSelectRoomCatalyst: (RoomCatalyst) -> Unit = {},
     onToggleChainReact: () -> Unit,
     onDockElement: (DiscoveredElement) -> Unit,
     onDockElementToSlot: (DiscoveredElement, Int?) -> Unit,
@@ -168,8 +183,23 @@ fun ForgeWorkspaceScreen(
     onOpenBureauDossier: () -> Unit = {},
     onOpenCoinDialog: (EnrichedElement) -> Unit = {},
     onDismissNovaAlert: () -> Unit = {},
+    onToggleTelemetryDrawer: () -> Unit = {},
+    onToggleAudioHaptics: (Boolean) -> Unit = {},
+    onToggleQuietIncidents: (Boolean) -> Unit = {},
+    onEquipPhilosophicalRelic: (String?) -> Unit = {},
+    onCommissionSystem: () -> Unit = {},
+    onToggleDossierProbeArmed: () -> Unit = {},
+    onOpenItemDossier: (EnrichedElement) -> Unit = {},
+    onToggleStarElement: (String) -> Unit = {},
+    onSelectTrayBucket: (TrayBucket) -> Unit = {},
+    onSelectDynamicTopicTag: (String?) -> Unit = {},
+    onRunWhatIfPreview: () -> Unit = {},
+    onDismissWhatIfPreview: () -> Unit = {},
+    onDismissIncidentBanner: () -> Unit = {},
+    onOpenMuseumIncidents: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val haptics = LocalHapticFeedback.current
     val filledCount = interactive.selectedSlots.count { it != null }
     val readyToForge = filledCount == interactive.combineMode.slotCount && !interactive.isSynthesizing
     val availableWorlds = remember(elements) { ForgeWorlds.availableWorlds(elements) }
@@ -178,6 +208,21 @@ fun ForgeWorkspaceScreen(
     }
     val checkpointStatus = remember(elements) { ForgeWorlds.evaluateCheckpoint(elements) }
     val progression = remember(elements, recipes) { CosmicProgressionEvaluator.evaluate(elements, recipes) }
+    val excludedSolarSlugs = remember(interactive.commissionedSystems) {
+        interactive.commissionedSystems.flatMap { it.archivedSlugs }.toSet()
+    }
+    val activeSolarState = remember(elements, excludedSolarSlugs) {
+        SolarSystemEvaluator.evaluate(elements, excludedSolarSlugs)
+    }
+    val cradleState = remember(elements, progression) {
+        CivilizationCradleEvaluator.evaluate(elements, progression)
+    }
+    val availableRelics = remember(elements) {
+        PhilosophicalRelicEvaluator.availableRelics(elements)
+    }
+    val conceptCount = remember(elements) {
+        elements.count { PhilosophicalRelicEvaluator.isAbstractConcept(it.element) }
+    }
     val kardashevEval = remember(elements, recipes, interactive.latestOutcome, progression) {
         EvolutionMetrics.evaluateEvolution(
             elements = elements,
@@ -259,12 +304,15 @@ fun ForgeWorkspaceScreen(
 
     var rootPositionInRoot by remember { mutableStateOf(Offset.Zero) }
     var canvasBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+    var outcomeCardBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
     val slotBoundsInRoot = remember { mutableStateMapOf<Int, Rect>() }
+    val trayBoundsInRoot = remember { mutableStateMapOf<String, Rect>() }
     var draggedElement by remember { mutableStateOf<DiscoveredElement?>(null) }
     var dragPointerInRoot by remember { mutableStateOf(Offset.Zero) }
+    var isDraggingDossierProbe by remember { mutableStateOf(false) }
 
-    val hoveredSlotIndex = remember(draggedElement, dragPointerInRoot, interactive.combineMode) {
-        if (draggedElement == null) {
+    val hoveredSlotIndex = remember(draggedElement, isDraggingDossierProbe, dragPointerInRoot, interactive.combineMode) {
+        if (draggedElement == null && !isDraggingDossierProbe) {
             null
         } else {
             slotBoundsInRoot.entries
@@ -278,11 +326,44 @@ fun ForgeWorkspaceScreen(
         val el = draggedElement
         if (el != null) {
             when {
-                hoveredSlotIndex != null -> onDockElementToSlot(el, hoveredSlotIndex)
-                isDropTargetActive -> onDockElementToSlot(el, null)
+                hoveredSlotIndex != null -> {
+                    SoundHapticsEngine.playDockClick()
+                    if (interactive.audioHapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onDockElementToSlot(el, hoveredSlotIndex)
+                }
+                isDropTargetActive -> {
+                    SoundHapticsEngine.playDockClick()
+                    if (interactive.audioHapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onDockElementToSlot(el, null)
+                }
             }
         }
         draggedElement = null
+    }
+
+    fun completeDossierProbeDrag() {
+        if (isDraggingDossierProbe) {
+            val hitSlotIdx = hoveredSlotIndex
+            val hitSlotEl = hitSlotIdx?.let { interactive.selectedSlots.getOrNull(it) }
+            val hitOutcome = interactive.latestOutcome?.takeIf {
+                outcomeCardBoundsInRoot?.contains(dragPointerInRoot) == true
+            }?.primary
+            val hitTraySlug = trayBoundsInRoot.entries.firstOrNull { (_, rect) ->
+                rect.contains(dragPointerInRoot)
+            }?.key
+            val targetEnriched = when {
+                hitSlotEl != null -> elements.firstOrNull { it.element.slug == hitSlotEl.slug }
+                    ?: EnrichedElement(hitSlotEl, null, RarityTier.COMMON)
+                hitOutcome != null -> hitOutcome
+                hitTraySlug != null -> elements.firstOrNull { it.element.slug == hitTraySlug }
+                else -> null
+            }
+            if (targetEnriched != null) {
+                if (interactive.audioHapticsEnabled) haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                onOpenItemDossier(targetEnriched)
+            }
+        }
+        isDraggingDossierProbe = false
     }
 
     val indexedTray = remember(elements, interactive.trayShowNewestFirst) {
@@ -293,21 +374,25 @@ fun ForgeWorkspaceScreen(
     val filteredTray = remember(
         indexedTray,
         interactive.searchQuery,
-        interactive.selectedTrayScaleFilter,
-        interactive.selectedTagFilter
+        interactive.selectedTrayBucket,
+        interactive.selectedDynamicTopicTag,
+        interactive.starredSlugs
     ) {
         indexedTray.filter { entry ->
             val item = entry.item
-            val matchesScale = interactive.selectedTrayScaleFilter == null ||
-                item.scale == interactive.selectedTrayScaleFilter
-            val matchesTag = interactive.selectedTagFilter == null || item.element.tags.any {
-                it.equals(interactive.selectedTagFilter, ignoreCase = true)
+            val matchesBucket = when (interactive.selectedTrayBucket) {
+                TrayBucket.ALL -> true
+                TrayBucket.STARRED -> item.element.slug in interactive.starredSlugs
+                else -> TrayBucket.classify(item) == interactive.selectedTrayBucket
+            }
+            val matchesTopic = interactive.selectedDynamicTopicTag == null || item.element.tags.any {
+                it.equals(interactive.selectedDynamicTopicTag, ignoreCase = true)
             }
             val q = interactive.searchQuery.trim()
             val matchesQuery = q.isEmpty() ||
                 item.element.name.contains(q, ignoreCase = true) ||
                 item.element.symbolOrFormula.contains(q, ignoreCase = true)
-            matchesScale && matchesTag && matchesQuery
+            matchesBucket && matchesTopic && matchesQuery
         }
     }
 
@@ -323,7 +408,7 @@ fun ForgeWorkspaceScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 0. Compact Cockpit Header: 4 Swipeable Forge Rooms + Chamber Selector + Utility Dock
+            // 0. Decluttered Cockpit Header: 4 Rooms + Compact Controls + Collapsible Telemetry Pill
             item {
                 Surface(
                     color = CosmicSurfaceElevated.copy(alpha = 0.72f),
@@ -389,57 +474,6 @@ fun ForgeWorkspaceScreen(
                                     modifier = Modifier
                                         .minimumInteractiveComponentSize()
                                         .testTag("room_tab_${room.id}")
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            ForgeChamber.entries.forEach { chamber ->
-                                val selected = interactive.activeChamber == chamber
-                                val unlocked = chamber in progression.currentEpoch.unlockedChambers
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = { onSelectChamber(chamber) },
-                                    label = {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            if (!unlocked) {
-                                                Icon(
-                                                    imageVector = Icons.Filled.Lock,
-                                                    contentDescription = "${chamber.label} locked",
-                                                    tint = NebulaMuted,
-                                                    modifier = Modifier.size(12.dp)
-                                                )
-                                            }
-                                            Text(
-                                                text = "${chamber.emoji} ${chamber.label}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                            )
-                                        }
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = chamber.accent.copy(alpha = 0.22f),
-                                        selectedLabelColor = chamber.accent,
-                                        containerColor = if (unlocked) CosmicSurface else CosmicSurface.copy(alpha = 0.45f),
-                                        labelColor = if (unlocked) NebulaMuted else NebulaMuted.copy(alpha = 0.55f)
-                                    ),
-                                    border = FilterChipDefaults.filterChipBorder(
-                                        enabled = true,
-                                        selected = selected,
-                                        borderColor = if (unlocked) CosmicOutline else CosmicOutline.copy(alpha = 0.4f),
-                                        selectedBorderColor = chamber.accent
-                                    ),
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("chamber_${chamber.id}")
                                 )
                             }
                         }
@@ -532,35 +566,17 @@ fun ForgeWorkspaceScreen(
                                 }
                             }
 
-                            Surface(
-                                color = EmeraldNebula.copy(alpha = 0.14f),
-                                shape = CircleShape,
-                                border = BorderStroke(1.dp, EmeraldNebula.copy(alpha = 0.55f)),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(CircleShape)
-                                    .clickable(onClick = onOpenWorkbench)
-                                    .testTag("open_workbench_button")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Build,
-                                        contentDescription = "Open Engineering Workbench",
-                                        tint = EmeraldNebula,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Text(
-                                        text = "Bench",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = EmeraldNebula,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                            }
+                            DossierProbeChip(
+                                isArmed = interactive.isDossierProbeArmed,
+                                onToggleArmed = onToggleDossierProbeArmed,
+                                onDragStart = { pos ->
+                                    isDraggingDossierProbe = true
+                                    dragPointerInRoot = pos
+                                },
+                                onDragMove = { pos -> dragPointerInRoot = pos },
+                                onDragEnd = { completeDossierProbeDrag() },
+                                onDragCancel = { isDraggingDossierProbe = false }
+                            )
 
                             Surface(
                                 color = IonCyan.copy(alpha = 0.14f),
@@ -592,73 +608,6 @@ fun ForgeWorkspaceScreen(
                                 }
                             }
 
-                            Surface(
-                                color = clearanceRank.experimenterClass.accent.copy(alpha = 0.15f),
-                                shape = CircleShape,
-                                border = BorderStroke(1.dp, clearanceRank.experimenterClass.accent.copy(alpha = 0.65f)),
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(CircleShape)
-                                    .clickable(onClick = onOpenBureauDossier)
-                                    .testTag("open_bureau_dossier_button")
-                            ) {
-                                Text(
-                                    text = "${clearanceRank.experimenterClass.emoji} ${clearanceRank.badgeLabel}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = clearanceRank.experimenterClass.accent,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
-                                )
-                            }
-                        }
-
-                        Text(
-                            text = "${interactive.activeChamber.label.uppercase()} • ${interactive.activeChamber.subtitle}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = interactive.activeChamber.accent.copy(alpha = 0.9f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                color = wildTelemetry.auraShiftAccent.copy(alpha = 0.14f),
-                                shape = CircleShape,
-                                border = BorderStroke(1.dp, wildTelemetry.auraShiftAccent.copy(alpha = 0.55f)),
-                                modifier = Modifier.testTag("improbability_hud_badge")
-                            ) {
-                                Text(
-                                    text = "♾️ IMPROBABILITY ${"%.1f".format(improbabilityMetrics.totalPercent)}% • ${improbabilityMetrics.ratioLabel}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    color = wildTelemetry.auraShiftAccent,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                )
-                            }
-                            if (wildTelemetry.showBureauBadge) {
-                                Surface(
-                                    color = CosmicSurface,
-                                    shape = CircleShape,
-                                    border = BorderStroke(1.dp, MoltenGold.copy(alpha = 0.45f)),
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable(onClick = onOpenBureauDossier)
-                                        .testTag("bureau_telemetry_hud_badge")
-                                ) {
-                                    Text(
-                                        text = "🛰️ ${wildTelemetry.bureauBadgeText}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MoltenGold,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
                             if (isUnattestedSandbox) {
                                 Surface(
                                     color = CosmicSurface,
@@ -667,19 +616,53 @@ fun ForgeWorkspaceScreen(
                                     modifier = Modifier.testTag("sandbox_telemetry_badge")
                                 ) {
                                     Text(
-                                        text = stringResource(id = R.string.sandbox_telemetry_badge),
+                                        text = "Sandbox",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = NebulaMuted,
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                                     )
                                 }
                             }
                         }
+
+                        CollapsibleTelemetryHeader(
+                            progression = progression,
+                            kardashevEval = kardashevEval,
+                            wildTelemetry = wildTelemetry,
+                            improbabilityPercent = improbabilityMetrics.totalPercent,
+                            improbabilityRatioLabel = improbabilityMetrics.ratioLabel,
+                            clearanceRank = clearanceRank,
+                            activeChamber = interactive.activeChamber,
+                            expanded = interactive.telemetryDrawerExpanded,
+                            audioHapticsEnabled = interactive.audioHapticsEnabled,
+                            quietIncidentsEnabled = interactive.quietIncidentsEnabled,
+                            onToggleExpand = onToggleTelemetryDrawer,
+                            onSelectChamber = onSelectChamber,
+                            onOpenWorkbench = onOpenWorkbench,
+                            onOpenHistoryWall = onOpenHistoryWall,
+                            onOpenBureauDossier = onOpenBureauDossier,
+                            onToggleAudioHaptics = onToggleAudioHaptics,
+                            onToggleQuietIncidents = onToggleQuietIncidents
+                        )
                     }
                 }
             }
 
-            // 0a. Live Nova Achievement / Rank-Up / Anomaly Field Alert Banner
+            // 0a. Bureau Incident Notification Banner (Header + 1-sentence Nova citation + Footer)
+            if (interactive.activeIncidentBanner != null) {
+                item {
+                    BureauIncidentNotificationBanner(
+                        incident = interactive.activeIncidentBanner,
+                        onOpenIncidentsLog = {
+                            onDismissIncidentBanner()
+                            onOpenMuseumIncidents()
+                        },
+                        onDismiss = onDismissIncidentBanner
+                    )
+                }
+            }
+
+            // 0a-2. Live Nova Achievement / Rank-Up / Anomaly Field Alert Banner
             if (interactive.novaFieldAlert != null) {
                 item {
                     NovaFieldAlertBanner(
@@ -693,7 +676,7 @@ fun ForgeWorkspaceScreen(
                 }
             }
 
-            // 0b. Swipeable Forge Room Stage (Main Room / Solar System / Civilization / Words & Concepts)
+            // 0b. Swipeable Forge Room Stage with Living Terrarium Canvas Backdrops
             item {
                 HorizontalPager(
                     state = roomPagerState,
@@ -702,153 +685,146 @@ fun ForgeWorkspaceScreen(
                         .testTag("forge_room_pager")
                 ) { pageIndex ->
                     val pageRoom = ForgeRoom.entries[pageIndex]
-                    when (pageRoom) {
-                        ForgeRoom.MAIN -> {
-                            Surface(
-                                color = CosmicSurfaceElevated.copy(alpha = 0.85f),
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, IonCyan.copy(alpha = 0.4f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("room_stage_main")
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Text(
-                                        text = "⚛️ MAIN FORGE ROOM • ANYTHING GOES",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = IonCyan,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = "Combine 2–${progression.maxSlots} reactants across atoms, places, limbs, foods & oddities. Everything feeds your unified Masterlist.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = NebulaMuted
-                                    )
-                                }
-                            }
-                        }
-
-                        ForgeRoom.SOLAR_SYSTEM -> {
-                            SolarSystemOrbitCard(
-                                solarState = progression.solarSystemState,
-                                activeWorldSlug = activeWorld.slug,
-                                onInspectPlanet = onInspectElement,
-                                onSelectWorld = onSelectActiveWorld
+                    val cardAccent = pageRoom.accent
+                    Surface(
+                        color = CosmicSurfaceElevated.copy(alpha = 0.84f),
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, cardAccent.copy(alpha = 0.48f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .testTag("room_stage_${pageRoom.id}")
+                    ) {
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            LivingTerrariumBackground(
+                                room = pageRoom,
+                                solarState = activeSolarState,
+                                cradleState = cradleState,
+                                conceptCount = conceptCount,
+                                modifier = Modifier.matchParentSize()
                             )
-                        }
-
-                        ForgeRoom.CIVILIZATION -> {
-                            val foundingBeing = progression.foundingSentientBeing
-                            Surface(
-                                color = CosmicSurfaceElevated,
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, ScaleCivilizationColor.copy(alpha = 0.5f)),
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("room_stage_civilization")
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "🏛️ CIVILIZATION • ${activeWorld.emoji} ${activeWorld.name}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = ScaleCivilizationColor,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            Text(
-                                                text = if (foundingBeing != null) {
-                                                    "Seeded from scratch by ${foundingBeing.emoji} ${foundingBeing.name}. Craft tools, shelters, laws & culture!"
-                                                } else {
-                                                    "Craft any Sentient Being + Planet to found society from scratch."
-                                                },
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = NebulaMuted
-                                            )
-                                        }
-                                        if (foundingBeing != null) {
-                                            AssistChip(
-                                                onClick = { onDockElement(foundingBeing) },
-                                                label = {
-                                                    Text(
-                                                        text = "Dock ${foundingBeing.emoji} ${foundingBeing.name}",
-                                                        style = MaterialTheme.typography.labelSmall
-                                                    )
-                                                },
-                                                modifier = Modifier
-                                                    .minimumInteractiveComponentSize()
-                                                    .testTag("dock_founding_being_button")
-                                            )
-                                        }
+                                when (pageRoom) {
+                                    ForgeRoom.MAIN -> {
+                                        Text(
+                                            text = "⚛️ THE LAB • INFINITE CRUCIBLE",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = IonCyan,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "Combine 2–${progression.maxSlots} reactants across atoms, limbs, foods & oddities. Equip a Philosophical Relic below once minted.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = NebulaMuted
+                                        )
+                                        MainRoomRelicBayCard(
+                                            availableRelics = availableRelics,
+                                            equippedRelicSlug = interactive.equippedRelicSlug,
+                                            onSelectRelic = onEquipPhilosophicalRelic
+                                        )
                                     }
-                                    ActiveWorldBannerCard(
-                                        hasForgedPlanet = progression.hasPlanet,
-                                        availableWorlds = availableWorlds,
-                                        activeWorld = activeWorld,
-                                        checkpoint = checkpointStatus,
-                                        onSelectWorld = onSelectActiveWorld
-                                    )
-                                }
-                            }
-                        }
 
-                        ForgeRoom.CONCEPTS -> {
-                            val gruntsElement = elements.firstOrNull {
-                                it.element.slug == "caveman_grunts" || it.element.name.equals("Caveman Grunts", ignoreCase = true)
-                            }?.element
-                            Surface(
-                                color = CosmicSurfaceElevated,
-                                shape = RoundedCornerShape(16.dp),
-                                border = BorderStroke(1.dp, AstralViolet.copy(alpha = 0.55f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("room_stage_concepts")
-                            ) {
-                                Column(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "💬 WORDS, ACTIONS & CONCEPTS",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = AstralViolet,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            Text(
-                                                text = "Try Caveman Grunts + Mouth -> Yelling, Hands + Being -> Waving, or Fish + Feet + Shoes -> Bipedal Fish.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = NebulaMuted
-                                            )
+                                    ForgeRoom.SOLAR_SYSTEM -> {
+                                        SolarSystemRoomCard(
+                                            solarState = activeSolarState,
+                                            commissionedSystems = interactive.commissionedSystems,
+                                            activeWorldSlug = activeWorld.slug,
+                                            onInspectPlanet = onInspectElement,
+                                            onSelectWorld = onSelectActiveWorld,
+                                            onCommissionSystem = onCommissionSystem
+                                        )
+                                    }
+
+                                    ForgeRoom.CIVILIZATION -> {
+                                        val foundingBeing = progression.foundingSentientBeing
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "🏛️ CIVILIZATION • ${activeWorld.emoji} ${activeWorld.name}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = ScaleCivilizationColor,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = if (foundingBeing != null) {
+                                                        "Founded by ${foundingBeing.emoji} ${foundingBeing.name}. Build Subsistence & Shelter before Laws!"
+                                                    } else {
+                                                        "Craft a Sentient Being + Planet to found society from scratch."
+                                                    },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = NebulaMuted
+                                                )
+                                            }
+                                            if (foundingBeing != null) {
+                                                AssistChip(
+                                                    onClick = { onDockElement(foundingBeing) },
+                                                    label = {
+                                                        Text(
+                                                            text = "Dock ${foundingBeing.emoji}",
+                                                            style = MaterialTheme.typography.labelSmall
+                                                        )
+                                                    },
+                                                    modifier = Modifier
+                                                        .minimumInteractiveComponentSize()
+                                                        .testTag("dock_founding_being_button")
+                                                )
+                                            }
                                         }
-                                        if (gruntsElement != null) {
-                                            AssistChip(
-                                                onClick = { onDockElement(gruntsElement) },
-                                                label = {
-                                                    Text(
-                                                        text = "🗣️ Dock Grunts",
-                                                        style = MaterialTheme.typography.labelSmall
-                                                    )
-                                                },
-                                                modifier = Modifier
-                                                    .minimumInteractiveComponentSize()
-                                                    .testTag("dock_caveman_grunts_button")
-                                            )
+                                        CivilizationCradlePillarsRow(cradleState = cradleState)
+                                        ActiveWorldBannerCard(
+                                            hasForgedPlanet = progression.hasPlanet,
+                                            availableWorlds = availableWorlds,
+                                            activeWorld = activeWorld,
+                                            checkpoint = checkpointStatus,
+                                            onSelectWorld = onSelectActiveWorld
+                                        )
+                                    }
+
+                                    ForgeRoom.CONCEPTS -> {
+                                        val gruntsElement = elements.firstOrNull {
+                                            it.element.slug == "caveman_grunts" || it.element.name.equals("Caveman Grunts", ignoreCase = true)
+                                        }?.element
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "💬 WORDS, ACTIONS & RELICS",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = AstralViolet,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                                Text(
+                                                    text = "Extract Concepts (Grunts + Fire -> Warmth) or fuse 2 abstract Concepts to mint a 5th-Slot Relic!",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = NebulaMuted
+                                                )
+                                            }
+                                            if (gruntsElement != null) {
+                                                AssistChip(
+                                                    onClick = { onDockElement(gruntsElement) },
+                                                    label = {
+                                                        Text(
+                                                            text = "🗣️ Dock Grunts",
+                                                            style = MaterialTheme.typography.labelSmall
+                                                        )
+                                                    },
+                                                    modifier = Modifier
+                                                        .minimumInteractiveComponentSize()
+                                                        .testTag("dock_caveman_grunts_button")
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -858,7 +834,7 @@ fun ForgeWorkspaceScreen(
                 }
             }
 
-            // 0c. Active Planet Banner when not already in Civilization or Solar System room stage
+            // 0c. Active Planet Banner when in Main Room cosmos/life/civ chamber override
             if (interactive.activeRoom == ForgeRoom.MAIN && (
                     interactive.activeChamber == ForgeChamber.COSMOS ||
                     interactive.activeChamber == ForgeChamber.LIFE_BIO ||
@@ -876,7 +852,7 @@ fun ForgeWorkspaceScreen(
                 }
             }
 
-            // 2. Crucible Orbital Canvas with 4 Static Base Corners, Collision Shockwave FX & Visual Aura
+            // 2. Crucible Orbital Canvas with 6 Reaction Choreographies, Ghost-Slot Status & Visual Aura
             item {
                 CrucibleOrbitalCanvas(
                     slots = interactive.selectedSlots,
@@ -884,7 +860,16 @@ fun ForgeWorkspaceScreen(
                     isSynthesizing = interactive.isSynthesizing,
                     isDropTargetActive = isDropTargetActive,
                     hoveredSlotIndex = hoveredSlotIndex,
-                    onSlotClick = onClearSlot,
+                    onSlotClick = { idx ->
+                        val slotEl = interactive.selectedSlots.getOrNull(idx)
+                        if (interactive.isDossierProbeArmed && slotEl != null) {
+                            val enriched = elements.firstOrNull { it.element.slug == slotEl.slug }
+                                ?: EnrichedElement(slotEl, null, RarityTier.COMMON)
+                            onOpenItemDossier(enriched)
+                        } else {
+                            onClearSlot(idx)
+                        }
+                    },
                     onCornerClick = onDockCorner,
                     onCanvasBoundsChanged = { canvasBoundsInRoot = it },
                     onSlotBoundsChanged = { idx, rect -> slotBoundsInRoot[idx] = rect },
@@ -897,17 +882,24 @@ fun ForgeWorkspaceScreen(
                     onCornerDragCancel = { draggedElement = null },
                     activeAura = interactive.activeVisualAura,
                     collisionPulseKey = interactive.collisionPulseKey,
-                    detectorTelemetry = interactive.lastDetectorTelemetry
+                    detectorTelemetry = interactive.lastDetectorTelemetry,
+                    animationType = interactive.latestOutcome?.animationType ?: ReactionAnimationType.ORBITAL_ACCRETION,
+                    ghostStatus = ghostSlotStatus,
+                    catalystAccent = interactive.activeCatalyst.accent
                 )
             }
 
-            // 3. Forge Energy Conditions Selector
+            // 3. Room-Native Catalyst / Pressure Bar with 1-line Plain-English Lever Hint
             item {
+                val roomCatalysts = remember(interactive.activeRoom) {
+                    RoomCatalyst.forRoom(interactive.activeRoom)
+                }
+                val activeCat = interactive.activeCatalyst
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "FORGE CONDITION • ${interactive.selectedCondition.shortHint}",
+                        text = "${activeCat.label.uppercase()} • ${activeCat.shortHint}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = NebulaMuted
+                        color = activeCat.accent
                     )
                     Row(
                         modifier = Modifier
@@ -915,20 +907,20 @@ fun ForgeWorkspaceScreen(
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        ForgeCondition.entries.forEach { cond ->
-                            val selected = interactive.selectedCondition == cond
+                        roomCatalysts.forEach { cat ->
+                            val selected = activeCat == cat
                             FilterChip(
                                 selected = selected,
-                                onClick = { onSelectCondition(cond) },
+                                onClick = { onSelectRoomCatalyst(cat) },
                                 label = {
                                     Text(
-                                        text = cond.label,
+                                        text = cat.label,
                                         style = MaterialTheme.typography.labelMedium
                                     )
                                 },
                                 colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = cond.accent.copy(alpha = 0.18f),
-                                    selectedLabelColor = cond.accent,
+                                    selectedContainerColor = cat.accent.copy(alpha = 0.20f),
+                                    selectedLabelColor = cat.accent,
                                     containerColor = CosmicSurface,
                                     labelColor = NebulaMuted
                                 ),
@@ -936,103 +928,137 @@ fun ForgeWorkspaceScreen(
                                     enabled = true,
                                     selected = selected,
                                     borderColor = CosmicOutline,
-                                    selectedBorderColor = cond.accent
+                                    selectedBorderColor = cat.accent
                                 ),
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .testTag("condition_${cond.id}")
+                                    .testTag("catalyst_${cat.id}")
                             )
                         }
                     }
                 }
             }
 
-            // 4. Synthesize + Clear Row
+            // 4. Synthesize + Small (?) What If + Random + Clear Row
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Button(
-                        onClick = { onSynthesize(false) },
-                        enabled = readyToForge,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MoltenGold,
-                            contentColor = VoidObsidian,
-                            disabledContainerColor = CosmicSurfaceElevated,
-                            disabledContentColor = NebulaMuted
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(52.dp)
-                            .minimumInteractiveComponentSize()
-                            .testTag("synthesize_button")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (interactive.isSynthesizing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                color = MoltenGold,
-                                strokeWidth = 2.5.dp
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = interactive.synthesizingLiveLabel ?: "Forging...",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        } else {
+                        Button(
+                            onClick = { onSynthesize(false) },
+                            enabled = readyToForge,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MoltenGold,
+                                contentColor = VoidObsidian,
+                                disabledContainerColor = CosmicSurfaceElevated,
+                                disabledContentColor = NebulaMuted
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(52.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("synthesize_button")
+                        ) {
+                            if (interactive.isSynthesizing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    color = MoltenGold,
+                                    strokeWidth = 2.5.dp
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = interactive.synthesizingLiveLabel ?: "Forging...",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.Bolt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "${stringResource(id = R.string.synthesize_action)} ($filledCount/${interactive.combineMode.slotCount})",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = onRunWhatIfPreview,
+                            enabled = filledCount >= 2 && !interactive.isSynthesizing,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, IonCyan.copy(alpha = 0.65f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = IonCyan),
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier
+                                .height(52.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("what_if_button")
+                        ) {
                             Icon(
-                                imageVector = Icons.Filled.Bolt,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp)
+                                imageVector = Icons.Filled.HelpOutline,
+                                contentDescription = "What If Hazard & Recall Check",
+                                modifier = Modifier.size(19.dp)
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "${stringResource(id = R.string.synthesize_action)} ($filledCount/${interactive.combineMode.slotCount})",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
+                        }
+
+                        OutlinedButton(
+                            onClick = onSparkRandomCombo,
+                            enabled = elements.size >= 2 && !interactive.isSynthesizing,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, AstralViolet.copy(alpha = 0.6f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = AstralViolet),
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier
+                                .height(52.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("spark_random_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Shuffle,
+                                contentDescription = "Load surprise combination",
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onClearAllSlots,
+                            enabled = filledCount > 0 && !interactive.isSynthesizing,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(1.dp, CosmicOutlineBright),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = NebulaMuted),
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            modifier = Modifier
+                                .height(52.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("clear_slots_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Clear,
+                                contentDescription = "Clear Crucible",
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
 
-                    OutlinedButton(
-                        onClick = onSparkRandomCombo,
-                        enabled = elements.size >= 2 && !interactive.isSynthesizing,
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, AstralViolet.copy(alpha = 0.6f)),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = AstralViolet),
-                        modifier = Modifier
-                            .height(52.dp)
-                            .minimumInteractiveComponentSize()
-                            .testTag("spark_random_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Shuffle,
-                            contentDescription = "Load surprise combination",
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    OutlinedButton(
-                        onClick = onClearAllSlots,
-                        enabled = filledCount > 0 && !interactive.isSynthesizing,
-                        shape = RoundedCornerShape(16.dp),
-                        border = BorderStroke(1.dp, CosmicOutlineBright),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = NebulaMuted),
-                        modifier = Modifier
-                            .height(52.dp)
-                            .minimumInteractiveComponentSize()
-                            .testTag("clear_slots_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Clear,
-                            contentDescription = "Clear Crucible",
-                            modifier = Modifier.size(18.dp)
-                        )
+                    AnimatedVisibility(visible = interactive.whatIfPreview != null) {
+                        interactive.whatIfPreview?.let { preview ->
+                            WhatIfPreviewCard(
+                                preview = preview,
+                                onDismiss = onDismissWhatIfPreview
+                            )
+                        }
                     }
                 }
             }
@@ -1084,34 +1110,23 @@ fun ForgeWorkspaceScreen(
                         ReactionOutcomeCard(
                             outcome = outcome,
                             isSynthesizing = interactive.isSynthesizing,
+                            isStarred = outcome.primary.element.slug in interactive.starredSlugs,
                             onMutate = { onSynthesize(true) },
                             onDismiss = onDismissOutcome,
-                            onInspect = onInspectElement,
+                            onInspect = onOpenItemDossier,
+                            onToggleStar = { onToggleStarElement(outcome.primary.element.slug) },
                             onDock = onDockElement,
                             onActivatePlanet = onActivatePlanetAndSwitchToCiv,
-                            onCoinDiscovery = onOpenCoinDialog
+                            onCoinDiscovery = onOpenCoinDialog,
+                            modifier = Modifier.onGloballyPositioned { coords ->
+                                outcomeCardBoundsInRoot = coords.boundsInRoot()
+                            }
                         )
                     }
                 }
             }
 
-            // 6b. Live Kardashev & History Height Wall Meter + Cosmic Epoch Gate Tracker
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    WallHeightSummaryCard(
-                        evaluation = kardashevEval,
-                        onOpenFullWall = onOpenHistoryWall,
-                        compact = true
-                    )
-                    CosmicEpochProgressCard(
-                        progression = progression,
-                        clearanceRank = clearanceRank,
-                        onOpenDossier = onOpenBureauDossier
-                    )
-                }
-            }
-
-            // 7. Unified Categorical Reactant Tray (shared across ALL Chambers)
+            // 7. Messenger-Style Emoji Bucket & Dynamic AI Topic Tray
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
@@ -1154,80 +1169,63 @@ fun ForgeWorkspaceScreen(
                         }
                     }
 
-                    // Unified category & topic strip usable inside every Chamber
+                    // Messenger-style Emoji Buckets + AI Topic Pills
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        FilterChip(
-                            selected = interactive.selectedTrayScaleFilter == null && interactive.selectedTagFilter == null,
-                            onClick = {
-                                onSelectTrayScaleFilter(null)
-                                onSelectTagFilter(null)
-                            },
-                            label = {
-                                Text(
-                                    text = "All • Order Found (${elements.size})",
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = IonCyan.copy(alpha = 0.2f),
-                                selectedLabelColor = IonCyan,
-                                containerColor = CosmicSurface,
-                                labelColor = NebulaMuted
-                            ),
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
-                                selected = interactive.selectedTrayScaleFilter == null && interactive.selectedTagFilter == null,
-                                borderColor = CosmicOutline,
-                                selectedBorderColor = IonCyan
-                            ),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("tray_cat_all")
-                        )
-                        ScaleTier.entries.forEach { scale ->
-                            val count = elements.count { it.scale == scale }
-                            if (count > 0 || scale == ScaleTier.PLANET || scale == ScaleTier.CIVILIZATION || scale == ScaleTier.CONSCIOUSNESS) {
-                                val selected = interactive.selectedTrayScaleFilter == scale
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = { onSelectTrayScaleFilter(scale) },
-                                    label = {
-                                        Text(
-                                            text = "${scale.label} ($count)",
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = scale.color.copy(alpha = 0.2f),
-                                        selectedLabelColor = scale.color,
-                                        containerColor = CosmicSurface,
-                                        labelColor = NebulaMuted
-                                    ),
-                                    border = FilterChipDefaults.filterChipBorder(
-                                        enabled = true,
-                                        selected = selected,
-                                        borderColor = CosmicOutline,
-                                        selectedBorderColor = scale.color
-                                    ),
-                                    modifier = Modifier
-                                        .minimumInteractiveComponentSize()
-                                        .testTag("tray_cat_${scale.id}")
-                                )
+                        TrayBucket.entries.forEach { bucket ->
+                            val selected = interactive.selectedTrayBucket == bucket
+                            val count = when (bucket) {
+                                TrayBucket.ALL -> elements.size
+                                TrayBucket.STARRED -> elements.count { it.element.slug in interactive.starredSlugs }
+                                else -> elements.count { TrayBucket.classify(it) == bucket }
                             }
-                        }
-                        trayTopics.forEach { (tag, count) ->
-                            val selected = interactive.selectedTagFilter == tag
                             FilterChip(
                                 selected = selected,
-                                onClick = { onSelectTagFilter(tag) },
+                                onClick = { onSelectTrayBucket(bucket) },
                                 label = {
                                     Text(
-                                        text = "#$tag ($count)",
+                                        text = "${bucket.emoji} ${bucket.label} ($count)",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = bucket.accent.copy(alpha = 0.22f),
+                                    selectedLabelColor = bucket.accent,
+                                    containerColor = CosmicSurface,
+                                    labelColor = NebulaMuted
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = CosmicOutline,
+                                    selectedBorderColor = bucket.accent
+                                ),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("tray_bucket_${bucket.id}")
+                            )
+                        }
+                        trayTopics.forEach { (tag, count) ->
+                            val selected = interactive.selectedDynamicTopicTag == tag
+                            val topicEmoji = when {
+                                tag.contains("star") || tag.contains("solar") -> "☀️"
+                                tag.contains("food") || tag.contains("culinary") -> "🍽️"
+                                tag.contains("limb") || tag.contains("action") -> "🖐️"
+                                tag.contains("ocean") || tag.contains("water") -> "🌊"
+                                tag.contains("crystal") || tag.contains("mineral") -> "💎"
+                                tag.contains("humor") -> "🤣"
+                                else -> "🏷️"
+                            }
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectDynamicTopicTag(tag) },
+                                label = {
+                                    Text(
+                                        text = "$topicEmoji #$tag ($count)",
                                         style = MaterialTheme.typography.labelSmall
                                     )
                                 },
@@ -1255,7 +1253,7 @@ fun ForgeWorkspaceScreen(
                         onValueChange = onSearchChanged,
                         placeholder = {
                             Text(
-                                text = "Search across atoms, planets, civilizations & emotions...",
+                                text = "Search across atoms, planets, civilizations & concepts...",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = NebulaMuted
                             )
@@ -1301,7 +1299,7 @@ fun ForgeWorkspaceScreen(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = "No matching discoveries in this category yet. Combine reactants above or tap All.",
+                                text = "No matching discoveries in this bucket yet. Tap 🌌 All or combine reactants above.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = NebulaMuted,
                                 modifier = Modifier.padding(16.dp)
@@ -1314,9 +1312,25 @@ fun ForgeWorkspaceScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             filteredTray.forEach { indexed ->
+                                val slug = indexed.item.element.slug
                                 ElementTrayChip(
                                     indexed = indexed,
-                                    onClick = { onDockElement(indexed.item.element) },
+                                    isStarred = slug in interactive.starredSlugs,
+                                    isProbeArmed = interactive.isDossierProbeArmed,
+                                    onClick = {
+                                        if (interactive.isDossierProbeArmed) {
+                                            onOpenItemDossier(indexed.item)
+                                        } else {
+                                            SoundHapticsEngine.playDockClick()
+                                            if (interactive.audioHapticsEnabled) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                            onDockElement(indexed.item.element)
+                                        }
+                                    },
+                                    onInspectDossier = { onOpenItemDossier(indexed.item) },
+                                    onToggleStar = { onToggleStarElement(slug) },
+                                    onBoundsChanged = { rect -> trayBoundsInRoot[slug] = rect },
                                     onDragStart = { element, startOffset ->
                                         draggedElement = element
                                         dragPointerInRoot = startOffset
@@ -1367,128 +1381,41 @@ fun ForgeWorkspaceScreen(
                 }
             }
         }
-    }
-}
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun CosmicEpochProgressCard(
-    progression: ProgressionSnapshot,
-    clearanceRank: ClearanceRank,
-    onOpenDossier: () -> Unit
-) {
-    val epoch = progression.currentEpoch
-    Surface(
-        color = CosmicSurfaceElevated,
-        shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, epoch.accent.copy(alpha = 0.48f)),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("cosmic_epoch_card")
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        // Floating Dossier Probe orb following finger when dragged onto any block
+        if (isDraggingDossierProbe) {
+            val localOffset = dragPointerInRoot - rootPositionInRoot
+            Surface(
+                color = CosmicSurfaceElevated.copy(alpha = 0.98f),
+                shape = CircleShape,
+                border = BorderStroke(2.dp, IonCyan),
+                shadowElevation = 14.dp,
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            x = (localOffset.x - 95f).roundToInt(),
+                            y = (localOffset.y - 64f).roundToInt()
+                        )
+                    }
+                    .testTag("dragged_dossier_probe_orb")
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Description,
+                        contentDescription = null,
+                        tint = IonCyan,
+                        modifier = Modifier.size(16.dp)
+                    )
                     Text(
-                        text = "${epoch.emoji} ${epoch.shortLabel.uppercase()} • ${epoch.title}",
+                        text = "Inspect Dossier",
                         style = MaterialTheme.typography.labelLarge,
-                        color = epoch.accent,
+                        color = IonCyan,
                         fontWeight = FontWeight.Bold
                     )
-                    Text(
-                        text = "Crucible: ${progression.maxSlots}/5 Slots • ${progression.nonStarterCount} Finds • ${progression.uncommonPlusCount} Unc+ • ${progression.rarePlusCount} Rare+",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        color = StarlightWhite.copy(alpha = 0.85f)
-                    )
-                }
-                Surface(
-                    color = clearanceRank.experimenterClass.accent.copy(alpha = 0.14f),
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, clearanceRank.experimenterClass.accent.copy(alpha = 0.5f)),
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable(onClick = onOpenDossier)
-                ) {
-                    Text(
-                        text = "Rank ${clearanceRank.clearanceCode} (Separate)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = clearanceRank.experimenterClass.accent,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
-            }
-
-            Text(
-                text = progression.nextStepPrompt,
-                style = MaterialTheme.typography.bodySmall,
-                color = NebulaMuted
-            )
-
-            if (progression.nextEpochRequirements.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    progression.nextEpochRequirements.forEach { req ->
-                        val reqColor = if (req.met) EmeraldNebula else IonCyan
-                        Surface(
-                            color = if (req.met) EmeraldNebula.copy(alpha = 0.12f) else CosmicSurface,
-                            shape = RoundedCornerShape(9.dp),
-                            border = BorderStroke(1.dp, reqColor.copy(alpha = if (req.met) 0.55f else 0.35f))
-                        ) {
-                            Text(
-                                text = "${if (req.met) "✓" else "•"} ${req.label} (${req.currentText})",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = if (req.met) EmeraldNebula else StarlightWhite.copy(alpha = 0.88f),
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Planetary Civilization Prerequisite Pillars
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                progression.pillars.forEach { pillar ->
-                    val pillColor = if (pillar.met) EmeraldNebula else NebulaMuted
-                    Surface(
-                        color = if (pillar.met) EmeraldNebula.copy(alpha = 0.14f) else CosmicSurface,
-                        shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (pillar.met) EmeraldNebula.copy(alpha = 0.6f) else CosmicOutline
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (pillar.met) Icons.Filled.CheckCircle else Icons.Filled.Lock,
-                                contentDescription = pillar.label,
-                                tint = pillColor,
-                                modifier = Modifier.size(11.dp)
-                            )
-                            Text(
-                                text = "${pillar.emoji} ${pillar.label}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (pillar.met) StarlightWhite else NebulaMuted,
-                                fontWeight = if (pillar.met) FontWeight.SemiBold else FontWeight.Normal
-                            )
-                        }
-                    }
                 }
             }
         }
@@ -1623,160 +1550,18 @@ private fun ActiveWorldBannerCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SolarSystemOrbitCard(
-    solarState: SolarSystemState,
-    activeWorldSlug: String,
-    onInspectPlanet: (EnrichedElement) -> Unit,
-    onSelectWorld: (String) -> Unit
-) {
-    Surface(
-        color = CosmicSurfaceElevated,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(
-            1.dp,
-            if (solarState.biosphereIgnited) EmeraldNebula.copy(alpha = 0.65f) else ScalePlanetColor.copy(alpha = 0.5f)
-        ),
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("room_stage_solar_system")
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "☀️ SOLAR SYSTEM ORBIT BAY",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = ScalePlanetColor,
-                    fontWeight = FontWeight.Bold
-                )
-                Surface(
-                    color = if (solarState.biosphereIgnited) EmeraldNebula.copy(alpha = 0.16f) else CosmicSurface,
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, if (solarState.biosphereIgnited) EmeraldNebula else CosmicOutline)
-                ) {
-                    Text(
-                        text = if (solarState.biosphereIgnited) "🌿 Biosphere Ignited" else "Needs Star + Goldilocks Planet",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (solarState.biosphereIgnited) EmeraldNebula else NebulaMuted,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
-            }
-
-            if (solarState.stars.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    solarState.stars.forEach { star ->
-                        FilterChip(
-                            selected = true,
-                            onClick = { onInspectPlanet(star) },
-                            label = {
-                                Text(
-                                    text = "${star.element.emoji} Central Star: ${star.element.name}",
-                                    style = MaterialTheme.typography.labelSmall
-                                )
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MoltenGold.copy(alpha = 0.18f),
-                                selectedLabelColor = MoltenGold
-                            ),
-                            modifier = Modifier.minimumInteractiveComponentSize()
-                        )
-                    }
-                }
-            }
-
-            SolarOrbitBand.entries.forEach { band ->
-                val bandPlanets = when (band) {
-                    SolarOrbitBand.INNER_TORRID -> solarState.innerPlanets
-                    SolarOrbitBand.GOLDILOCKS -> solarState.goldilocksPlanets
-                    SolarOrbitBand.OUTER_CRYO -> solarState.outerPlanets
-                }
-                Surface(
-                    color = CosmicSurface,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, band.accent.copy(alpha = if (bandPlanets.isNotEmpty()) 0.6f else 0.25f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = band.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = band.accent,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = band.tempHint,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = NebulaMuted
-                            )
-                        }
-                        if (bandPlanets.isEmpty()) {
-                            Text(
-                                text = "No planets orbiting this band yet.",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = NebulaMuted.copy(alpha = 0.7f)
-                            )
-                        } else {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                bandPlanets.forEach { slot ->
-                                    val isSelectedWorld = slot.element.element.slug == activeWorldSlug
-                                    FilterChip(
-                                        selected = isSelectedWorld,
-                                        onClick = { onSelectWorld(slot.element.element.slug) },
-                                        label = {
-                                            Text(
-                                                text = "${slot.element.element.emoji} ${slot.element.element.name}",
-                                                style = MaterialTheme.typography.labelSmall
-                                            )
-                                        },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = band.accent.copy(alpha = 0.22f),
-                                            selectedLabelColor = band.accent,
-                                            containerColor = CosmicSurfaceElevated,
-                                            labelColor = StarlightWhite
-                                        ),
-                                        modifier = Modifier.minimumInteractiveComponentSize()
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
 private fun ReactionOutcomeCard(
     outcome: ReactionOutcome,
     isSynthesizing: Boolean,
+    isStarred: Boolean = false,
     onMutate: () -> Unit,
     onDismiss: () -> Unit,
     onInspect: (EnrichedElement) -> Unit,
+    onToggleStar: () -> Unit = {},
     onDock: (DiscoveredElement) -> Unit,
     onActivatePlanet: (DiscoveredElement) -> Unit,
-    onCoinDiscovery: (EnrichedElement) -> Unit = {}
+    onCoinDiscovery: (EnrichedElement) -> Unit = {},
+    modifier: Modifier = Modifier
 ) {
     val primary = outcome.primary
     val worldTag = remember(primary.element) { ForgeWorlds.extractWorldTag(primary.element) }
@@ -1791,7 +1576,7 @@ private fun ReactionOutcomeCard(
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = CosmicSurfaceElevated),
         border = BorderStroke(1.5.dp, borderAccent.copy(alpha = 0.78f)),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .testTag("reaction_outcome_card")
     ) {
@@ -1808,7 +1593,8 @@ private fun ReactionOutcomeCard(
             ) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
                 ) {
                     if (outcome.primaryIsNew) {
                         Surface(
@@ -1852,16 +1638,40 @@ private fun ReactionOutcomeCard(
                     RarityBadge(rarity = primary.rarity)
                 }
 
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "Dismiss outcome",
-                        tint = NebulaMuted,
-                        modifier = Modifier.size(18.dp)
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onToggleStar,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isStarred) Icons.Filled.Star else Icons.Filled.StarBorder,
+                            contentDescription = if (isStarred) "Unstar item" else "Star item",
+                            tint = if (isStarred) MoltenGold else NebulaMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = { onInspect(primary) },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Description,
+                            contentDescription = "Inspect item Dossier",
+                            tint = IonCyan,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = "Dismiss outcome",
+                            tint = NebulaMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
@@ -1990,6 +1800,21 @@ private fun ReactionOutcomeCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = StarlightWhite.copy(alpha = 0.9f)
             )
+            if (outcome.novaNote.isNotBlank()) {
+                Surface(
+                    color = IonCyan.copy(alpha = 0.10f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, IonCyan.copy(alpha = 0.35f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Nova: \"${outcome.novaNote}\"",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = IonCyan,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
 
             if (primary.canBeCoined) {
                 OutlinedButton(
@@ -2157,7 +1982,12 @@ private fun ReactionOutcomeCard(
 @Composable
 private fun ElementTrayChip(
     indexed: IndexedDiscovery,
+    isStarred: Boolean = false,
+    isProbeArmed: Boolean = false,
     onClick: () -> Unit,
+    onInspectDossier: () -> Unit = {},
+    onToggleStar: () -> Unit = {},
+    onBoundsChanged: (Rect) -> Unit = {},
     onDragStart: (DiscoveredElement, Offset) -> Unit,
     onDragMove: (Offset) -> Unit,
     onDragEnd: () -> Unit,
@@ -2166,15 +1996,25 @@ private fun ElementTrayChip(
     val enriched = indexed.item
     var chipPositionInRoot by remember { mutableStateOf(Offset.Zero) }
     val worldOrigin = remember(enriched.element) { ForgeWorlds.extractWorldTag(enriched.element) }
+    val frameColor = when {
+        isProbeArmed -> IonCyan
+        enriched.isPurpleMythical -> MythicalPurple
+        enriched.isGoldFirstDiscovery -> FirstDiscoveryGold
+        else -> enriched.rarity.color.copy(alpha = 0.45f)
+    }
 
     Surface(
         color = CosmicSurface,
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, enriched.rarity.color.copy(alpha = 0.45f)),
+        border = BorderStroke(
+            width = if (isProbeArmed || enriched.isGoldFirstDiscovery || enriched.isPurpleMythical) 1.5.dp else 1.dp,
+            color = frameColor
+        ),
         modifier = Modifier
             .minimumInteractiveComponentSize()
             .onGloballyPositioned { coords ->
                 chipPositionInRoot = coords.positionInRoot()
+                onBoundsChanged(coords.boundsInRoot())
             }
             .clip(RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
@@ -2197,9 +2037,9 @@ private fun ElementTrayChip(
             .testTag("tray_element_${enriched.element.slug}")
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Text(
                 text = enriched.element.emoji,
@@ -2226,18 +2066,22 @@ private fun ElementTrayChip(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            when {
-                enriched.isPurpleMythical -> Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .background(MythicalPurple, CircleShape)
-                )
-                enriched.isGoldFirstDiscovery || enriched.rarity == RarityTier.UNIQUE -> Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .background(FirstDiscoveryGold, CircleShape)
-                )
-            }
+            Icon(
+                imageVector = if (isStarred) Icons.Filled.Star else Icons.Filled.StarBorder,
+                contentDescription = if (isStarred) "Unstar ${enriched.element.name}" else "Star ${enriched.element.name}",
+                tint = if (isStarred) MoltenGold else NebulaMuted.copy(alpha = 0.6f),
+                modifier = Modifier
+                    .size(16.dp)
+                    .clickable(onClick = onToggleStar)
+            )
+            Icon(
+                imageVector = Icons.Filled.Description,
+                contentDescription = "Inspect Dossier for ${enriched.element.name}",
+                tint = IonCyan.copy(alpha = 0.8f),
+                modifier = Modifier
+                    .size(15.dp)
+                    .clickable(onClick = onInspectDossier)
+            )
         }
     }
 }

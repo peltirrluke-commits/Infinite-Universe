@@ -12,9 +12,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ElementUsageStatEntity::class,
         SynthesisEventEntity::class,
         NovaWindowEntity::class,
-        ArchivedHistoryEntity::class
+        ArchivedHistoryEntity::class,
+        ItemDossierEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AetherLedgerDatabase : RoomDatabase() {
@@ -84,6 +85,30 @@ abstract class AetherLedgerDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `item_dossiers` (
+                        `slug` TEXT NOT NULL,
+                        `elementName` TEXT NOT NULL,
+                        `containmentClass` TEXT NOT NULL,
+                        `observationProtocols` TEXT NOT NULL,
+                        `redactedTelemetry` TEXT NOT NULL,
+                        `interceptedLog` TEXT NOT NULL,
+                        `isAnomaly` INTEGER NOT NULL,
+                        `generatedByModel` TEXT NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`slug`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_item_dossiers_createdAtMs` ON `item_dossiers` (`createdAtMs`)"
+                )
+            }
+        }
+
         fun installTriggersCallback(): Callback = object : Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)
@@ -106,7 +131,7 @@ abstract class AetherLedgerDatabase : RoomDatabase() {
                     AetherLedgerDatabase::class.java,
                     "aether_forge_ledger.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .addCallback(installTriggersCallback())
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build()

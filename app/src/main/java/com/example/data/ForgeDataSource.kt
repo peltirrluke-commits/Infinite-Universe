@@ -10,6 +10,7 @@ import com.example.model.ForgeWorlds
 import com.example.model.GlobalElementStat
 import com.example.model.GlobalRecipeStat
 import com.example.model.ReactionOutcome
+import com.example.model.RoomCatalyst
 import com.example.model.SynthesisDraft
 import com.example.model.ThematicLens
 import com.example.model.UserUniverse
@@ -39,7 +40,8 @@ interface ForgeDataSource {
         chamber: ForgeChamber = ForgeChamber.MATTER,
         room: ForgeRoom = ForgeRoom.MAIN,
         activeWorld: WorldProfile = ForgeWorlds.DEFAULT_WORLD,
-        activeEpoch: Int = universe.activeEpoch
+        activeEpoch: Int = universe.activeEpoch,
+        catalyst: RoomCatalyst = RoomCatalyst.fromLegacyCondition(condition, room)
     ): Result<ReactionOutcome>
 
     suspend fun renameElement(

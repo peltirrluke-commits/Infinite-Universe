@@ -857,4 +857,145 @@ class ForgeModelsTest {
         assertEquals("Cake", cake.primary.name)
         assertTrue(cake.primary.isRealWorldConcept)
     }
+
+    @Test
+    fun interlockingCatalystsShieldsCradleRelicsAndIncidents_operateCoherently() {
+        fun el(
+            slug: String,
+            name: String,
+            scale: ScaleTier,
+            rarity: RarityTier = RarityTier.UNCOMMON,
+            tags: List<String> = emptyList()
+        ) = EnrichedElement(
+            DiscoveredElement(slug = slug, name = name, scaleTier = scale.id, tags = tags),
+            GlobalElementStat(slug = slug, name = name, discoveryCount = 5L),
+            rarity
+        )
+
+        // 1. RoomCatalyst legacy parity & comboKey regex compliance
+        val legacyKey = ForgeIds.buildComboKey(
+            slugs = listOf("atoms", "energy"),
+            condition = ForgeCondition.STELLAR_HEAT,
+            chamber = ForgeChamber.MATTER,
+            room = com.example.model.ForgeRoom.MAIN,
+            catalyst = com.example.model.RoomCatalyst.MAIN_HEAT
+        )
+        val rawLegacyKey = ForgeIds.buildComboKey(
+            slugs = listOf("atoms", "energy"),
+            condition = ForgeCondition.STELLAR_HEAT,
+            chamber = ForgeChamber.MATTER
+        )
+        assertEquals(rawLegacyKey, legacyKey)
+
+        com.example.model.RoomCatalyst.entries.forEach { cat ->
+            val key = ForgeIds.buildComboKey(
+                slugs = listOf("human", "iron"),
+                condition = cat.legacyCondition,
+                chamber = cat.room.defaultChamber,
+                room = cat.room,
+                catalyst = cat
+            )
+            assertTrue("Key $key must match Firestore ID regex", key.matches(Regex("^[a-zA-Z0-9_\\-]+$")))
+        }
+
+        // 2. SolarSystemEvaluator shieldedBiosphere & commissioned slug exclusion
+        val sun = el("sun", "Sun", ScaleTier.COSMIC, tags = listOf("star"))
+        val earth = el("earth", "Earth", ScaleTier.PLANET, tags = listOf("habitable"))
+        val moon = el("moon", "Moon", ScaleTier.PLANET, tags = listOf("moon", "satellite"))
+        val solarShielded = com.example.model.SolarSystemEvaluator.evaluate(listOf(sun, earth, moon))
+        assertTrue(solarShielded.biosphereIgnited)
+        assertTrue(solarShielded.shieldedBiosphere)
+        assertTrue(solarShielded.canCommissionSystem)
+
+        val solarArchived = com.example.model.SolarSystemEvaluator.evaluate(
+            elements = listOf(sun, earth, moon),
+            excludedSlugs = setOf("sun", "earth")
+        )
+        assertTrue(solarArchived.stars.isEmpty())
+        assertEquals(1, solarArchived.planets.size)
+
+        // 3. CivilizationCradleEvaluator & premature governance -> Anarchy
+        val human = el("human", "Human", ScaleTier.LIFE_TECH, tags = listOf("sentient", "human"))
+        val baseProg = CosmicProgressionEvaluator.evaluate(listOf(sun, earth, human), emptyList())
+        val emptyCradle = com.example.model.CivilizationCradleEvaluator.evaluate(listOf(sun, earth, human), baseProg)
+        assertFalse(emptyCradle.readyForGovernance)
+        assertTrue(
+            com.example.model.CivilizationCradleEvaluator.isPrematureGovernanceAttempt(
+                reactants = listOf(human.element),
+                catalyst = com.example.model.RoomCatalyst.CIV_BUREAUCRATIC_AUDIT,
+                cradle = emptyCradle
+            )
+        )
+        val anarchyDraft = OfflineReactionEngine.synthesizeOffline(
+            reactants = listOf(human.element, DiscoveredElement(slug = "stone", name = "Stone", scaleTier = ScaleTier.MATERIAL.id)),
+            condition = ForgeCondition.CRYO,
+            chamber = ForgeChamber.CIVILIZATION,
+            room = com.example.model.ForgeRoom.CIVILIZATION,
+            catalyst = com.example.model.RoomCatalyst.CIV_BUREAUCRATIC_AUDIT,
+            cradleState = emptyCradle
+        )
+        assertEquals("Anarchy", anarchyDraft.primary.name)
+
+        // 4. PhilosophicalRelicEvaluator classification
+        val axiomRelic = el(
+            "axiom_entropy",
+            "Axiom of Entropy",
+            ScaleTier.CONSCIOUSNESS,
+            tags = listOf("philosophical_relic", "concept")
+        )
+        assertTrue(com.example.model.PhilosophicalRelicEvaluator.isAbstractConcept(axiomRelic.element))
+        assertTrue(com.example.model.PhilosophicalRelicEvaluator.isPhilosophicalRelic(axiomRelic.element))
+
+        // 5. BureauIncidentMonitor INC-104 trigger & resolution
+        val secondStar = el("red_dwarf", "Red Dwarf", ScaleTier.COSMIC, tags = listOf("star"))
+        val twoStarSolar = com.example.model.SolarSystemEvaluator.evaluate(listOf(sun, secondStar, earth))
+        val (triggeredItems, persistedStates) = com.example.model.BureauIncidentMonitor.evaluate(
+            context = com.example.model.BureauIncidentMonitor.EvaluationContext(
+                elements = listOf(sun, secondStar, earth, human),
+                solarState = twoStarSolar,
+                cradle = emptyCradle,
+                lastReactants = listOf(sun.element, secondStar.element),
+                lastCatalyst = com.example.model.RoomCatalyst.SOLAR_FLARE,
+                lastOutcome = null,
+                commissionedSystems = emptyList()
+            ),
+            previousStates = emptyMap()
+        )
+        val inc104Active = triggeredItems.first { it.spec.code == "INC-104" }
+        assertTrue(inc104Active.isActive)
+        assertFalse(inc104Active.isResolved)
+
+        val dummySystem = com.example.model.CommissionedStarSystem(
+            id = "sys_1",
+            name = "Sol Chart",
+            starName = "Sun",
+            starEmoji = "☀️",
+            goldilocksPlanetName = "Earth",
+            goldilocksPlanetEmoji = "🌍",
+            planetCount = 1,
+            shieldedBiosphere = false,
+            dominantSpecies = "Human",
+            notableIncident = "Binary Orbit Double-Booking",
+            archivedSlugs = listOf("sun", "red_dwarf", "earth")
+        )
+        val clearedSolar = com.example.model.SolarSystemEvaluator.evaluate(
+            elements = listOf(sun, secondStar, earth),
+            excludedSlugs = dummySystem.archivedSlugs.toSet()
+        )
+        val (resolvedItems, _) = com.example.model.BureauIncidentMonitor.evaluate(
+            context = com.example.model.BureauIncidentMonitor.EvaluationContext(
+                elements = listOf(sun, secondStar, earth, human),
+                solarState = clearedSolar,
+                cradle = emptyCradle,
+                lastReactants = emptyList(),
+                lastCatalyst = com.example.model.RoomCatalyst.SOLAR_ORBITAL_RESONANCE,
+                lastOutcome = null,
+                commissionedSystems = listOf(dummySystem)
+            ),
+            previousStates = persistedStates.associateBy { it.code }
+        )
+        val inc104Resolved = resolvedItems.first { it.spec.code == "INC-104" }
+        assertFalse(inc104Resolved.isActive)
+        assertTrue(inc104Resolved.isResolved)
+    }
 }

@@ -13,8 +13,10 @@ import com.example.model.ForgeWorlds
 import com.example.model.GlobalElementStat
 import com.example.model.GlobalRecipeStat
 import com.example.model.RarityTier
+import com.example.model.ReactionChoreographyEvaluator
 import com.example.model.ReactionDirection
 import com.example.model.ReactionOutcome
+import com.example.model.RoomCatalyst
 import com.example.model.ScaleTier
 import com.example.model.SynthesisDraft
 import com.example.model.ThematicLens
@@ -185,7 +187,8 @@ class LocalSandboxForgeRepository : ForgeDataSource {
         chamber: ForgeChamber,
         room: ForgeRoom,
         activeWorld: WorldProfile,
-        activeEpoch: Int
+        activeEpoch: Int,
+        catalyst: RoomCatalyst
     ): Result<ReactionOutcome> {
         val attachWorldTag = chamber == ForgeChamber.CIVILIZATION ||
             draft.primary.scaleTier == ScaleTier.CIVILIZATION ||
@@ -196,7 +199,7 @@ class LocalSandboxForgeRepository : ForgeDataSource {
             draft.primary
         }
 
-        val formula = "${reactants.joinToString(" + ") { it.name }} (${condition.label})"
+        val formula = "${reactants.joinToString(" + ") { it.name }} (${catalyst.label})"
         val now = Timestamp.now()
 
         val allDrafts = listOf(normalizedPrimary) + draft.byproducts
@@ -265,7 +268,7 @@ class LocalSandboxForgeRepository : ForgeDataSource {
 
         val recipe = CraftRecipe(
             comboKey = comboKey,
-            condition = condition.id,
+            condition = catalyst.id,
             ingredientNames = reactants.map { it.name },
             primarySlug = draft.primary.slug,
             primaryName = draft.primary.name,
@@ -307,6 +310,14 @@ class LocalSandboxForgeRepository : ForgeDataSource {
             EnrichedElement(el, st, RarityTier.fromGlobalStat(st, userId)) to (bp.slug in newSlugs)
         }
 
+        val resolvedAnim = draft.animationType ?: ReactionChoreographyEvaluator.classify(
+            reactants = reactants,
+            catalyst = catalyst,
+            room = room,
+            resultScale = draft.primary.scaleTier,
+            direction = draft.reactionDirection
+        )
+
         return Result.success(
             ReactionOutcome(
                 comboKey = comboKey,
@@ -320,7 +331,10 @@ class LocalSandboxForgeRepository : ForgeDataSource {
                 explanation = draft.reactionExplanation,
                 wasRecalled = false,
                 detectorTelemetry = draft.detectorTelemetry,
-                globalRecipeStat = nextRecipeStat
+                globalRecipeStat = nextRecipeStat,
+                catalyst = catalyst,
+                animationType = resolvedAnim,
+                novaNote = draft.novaNote
             )
         )
     }

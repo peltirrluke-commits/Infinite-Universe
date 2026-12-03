@@ -46,6 +46,7 @@ class LedgerRepository(
 
     suspend fun renameElementStat(userId: String, slug: String, newName: String) {
         dao.renameElementStat(userId, slug, newName, System.currentTimeMillis())
+        database?.invalidationTracker?.refreshVersionsAsync()
     }
 
     suspend fun archiveOlderEventsForWindow(
@@ -133,6 +134,18 @@ class LedgerRepository(
             )
         }
         dao.upsertElementStats(upserts)
+        database?.invalidationTracker?.refreshVersionsAsync()
+    }
+
+    fun observeItemDossier(slug: String): Flow<ItemDossierEntity?> =
+        dao.observeItemDossier(slug)
+
+    suspend fun getItemDossier(slug: String): ItemDossierEntity? =
+        dao.getItemDossierOnce(slug)
+
+    suspend fun saveItemDossier(entity: ItemDossierEntity) {
+        dao.upsertItemDossier(entity)
+        database?.invalidationTracker?.refreshVersionsAsync()
     }
 
     suspend fun recordSynthesis(

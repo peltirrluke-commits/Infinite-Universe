@@ -1,6 +1,8 @@
 package com.example.data
 
 import android.util.Log
+import com.example.model.CivilizationCradleEvaluator
+import com.example.model.CivilizationCradleState
 import com.example.model.CompanionComboSuggestion
 import com.example.model.CompanionResponse
 import com.example.model.CornerAnchor
@@ -9,14 +11,21 @@ import com.example.model.DetectorMassClass
 import com.example.model.DetectorTelemetry
 import com.example.model.DiscoveredElement
 import com.example.model.DynamicAchievement
+import com.example.model.EnrichedElement
 import com.example.model.ForgeChamber
 import com.example.model.ForgeCondition
 import com.example.model.ForgeIds
 import com.example.model.ForgeRoom
 import com.example.model.ForgeWorlds
+import com.example.model.PhilosophicalRelicEvaluator
 import com.example.model.ProgressionSnapshot
+import com.example.model.ReactionAnimationType
+import com.example.model.ReactionChoreographyEvaluator
 import com.example.model.ReactionDirection
+import com.example.model.RoomCatalyst
 import com.example.model.ScaleTier
+import com.example.model.ScpFieldDossier
+import com.example.model.SolarSystemState
 import com.example.model.SynthesisDraft
 import com.example.model.SynthesizedItemDraft
 import com.example.model.UserUniverse
@@ -24,12 +33,17 @@ import com.example.model.WorldProfile
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
+import com.google.firebase.ai.type.QuotaExceededException
+import com.google.firebase.ai.type.RequestTimeoutException
 import com.google.firebase.ai.type.Schema
+import com.google.firebase.ai.type.ServerException
 import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
@@ -38,11 +52,11 @@ private const val TAG = "AiSynthesisRepo"
 
 class AiSynthesisRepository {
 
-    // Ultra-flat schema returning a 1-2 word result name first + short Codex lore paragraph
+    // Compact schema: 1-3 word name FIRST for instant streaming feedback; telemetry & choreography computed in 0ms locally
     private val synthesisSchema = Schema.obj(
         properties = mapOf(
             "name" to Schema.string(
-                description = "ONLY 1-2 crisp words naming what formed (e.g. 'Water', 'Breath', 'Ocean World', 'Lead')."
+                description = "1-3 crisp words naming what formed (e.g. 'Water', 'Breath', 'Ocean World', 'Lead')."
             ),
             "symbol" to Schema.string(
                 description = "Compact symbol or formula (e.g. 'H₂O', 'Pb', '⚡')."
@@ -50,37 +64,48 @@ class AiSynthesisRepository {
             "emoji" to Schema.string(description = "Single emoji."),
             "scaleTier" to Schema.enumeration(
                 values = ScaleTier.entries.map { it.id },
-                description = "Category tier of the result."
+                description = "Category tier."
             ),
             "direction" to Schema.enumeration(
                 values = listOf("ascend", "decay", "emerge"),
-                description = "'ascend' = build up, 'decay' = split/bounce down (e.g. toward Lead), 'emerge' = lateral shift."
+                description = "'ascend' = build up, 'decay' = split down, 'emerge' = lateral shift."
             ),
             "lore" to Schema.string(
-                description = "Short Codex paragraph (1-2 sentences, <= 170 chars) explaining what this is and why it formed."
+                description = "1 crisp sentence (<= 135 chars) explaining what formed and why."
             ),
             "byproduct" to Schema.string(
-                description = "Optional 1-2 word byproduct (e.g. 'Photon', 'Helium-4') or empty string ''."
-            ),
-            "chain" to Schema.string(
-                description = "Optional arrow cascade like 'Ds-271 -> Ra -> Lead (82)' or empty string ''."
+                description = "Optional 1-2 word byproduct or ''."
             ),
             "topic" to Schema.string(
-                description = "1 lowercase topic tag for Codex grouping (e.g. 'fusion', 'crystal', 'ocean', 'action', 'limb', 'food', 'star')."
+                description = "1 lowercase tag (e.g. 'fusion', 'ocean', 'action', 'limb', 'food', 'star')."
             ),
             "isRealWorldConcept" to Schema.boolean(
-                description = "True if this thing/place/action/concept already exists in real life (e.g. Water, Flour, Cake, Yelling, Waving, State of Florida). False ONLY if it is a brand-new mythical, sci-fi, or never-before-existed invention (e.g. Bipedal Fish, Chrono-Toast)."
+                description = "True if exists in real life (Water, Cake, Waving, State of Florida). False ONLY for brand-new mythical inventions (Bipedal Fish)."
             ),
-            "detectorCharge" to Schema.enumeration(
-                values = listOf("positive", "neutral", "negative"),
-                description = "Particle detector charge polarity for 2D bubble-chamber track curvature."
+            "novaNote" to Schema.string(
+                description = "1 short deadpan/playful Nova sentence (<= 100 chars)."
+            )
+        ),
+        optionalProperties = listOf("byproduct", "novaNote")
+    )
+
+    private val scpDossierSchema = Schema.obj(
+        properties = mapOf(
+            "containmentClass" to Schema.enumeration(
+                values = listOf("SAFE", "EUCLID", "KETER", "THAUMIEL", "VERIFIED"),
+                description = "Bureau containment classification."
             ),
-            "detectorMass" to Schema.enumeration(
-                values = listOf("light", "medium", "heavy"),
-                description = "Effective mass class shaping bubble-chamber track radius."
+            "observationProtocols" to Schema.string(
+                description = "Page 1: Concise Bureau containment & handling procedures (2-3 sentences)."
             ),
-            "showerIntensity" to Schema.double(
-                description = "Collision particle shower intensity from 0.2 to 1.0."
+            "redactedTelemetry" to Schema.string(
+                description = "Page 1: Physical/anomalous measurements with partial [REDACTED] lab telemetry."
+            ),
+            "interceptedLog" to Schema.string(
+                description = "Page 2: Short funny or eerie intercepted rover, citizen, or Nova Bureau transcript (3-4 sentences)."
+            ),
+            "isAnomaly" to Schema.boolean(
+                description = "True if the subject exhibits paradoxical or cross-domain anomalous traits."
             )
         )
     )
@@ -123,102 +148,154 @@ class AiSynthesisRepository {
         )
     )
 
-    private val structuredSynthesisConfig = generationConfig {
+    private fun synthesisConfig(level: ThinkingLevel, maxTokens: Int = 1024) = generationConfig {
         responseMimeType = "application/json"
         responseSchema = synthesisSchema
-        maxOutputTokens = 280
+        maxOutputTokens = maxTokens
         thinkingConfig = thinkingConfig {
-            thinkingLevel = ThinkingLevel.LOW
+            thinkingLevel = level
         }
     }
 
     private val plainJsonSynthesisConfig = generationConfig {
         responseMimeType = "application/json"
-        maxOutputTokens = 320
+        maxOutputTokens = 1024
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = ThinkingLevel.MINIMAL
+        }
     }
 
-    private val companionConfig = generationConfig {
+    private fun companionConfig(level: ThinkingLevel) = generationConfig {
         responseMimeType = "application/json"
         responseSchema = companionSchema
-        maxOutputTokens = 760
+        maxOutputTokens = 4096
         thinkingConfig = thinkingConfig {
-            thinkingLevel = ThinkingLevel.LOW
+            thinkingLevel = level
         }
     }
 
     private val plainJsonCompanionConfig = generationConfig {
         responseMimeType = "application/json"
-        maxOutputTokens = 760
+        maxOutputTokens = 2048
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = ThinkingLevel.MINIMAL
+        }
     }
 
-    private val fastPrimaryModel by lazy {
+    private fun scpDossierConfig(level: ThinkingLevel) = generationConfig {
+        responseMimeType = "application/json"
+        responseSchema = scpDossierSchema
+        maxOutputTokens = 4096
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = level
+        }
+    }
+
+    private fun achievementConfig(level: ThinkingLevel) = generationConfig {
+        responseMimeType = "application/json"
+        responseSchema = dynamicAchievementSchema
+        maxOutputTokens = 4096
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = level
+        }
+    }
+
+    // Latency-sensitive base synthesis uses ultra-fast gemini-3.5-flash-lite (MINIMAL) first,
+    // failing over to gemini-4-hydrogen (LOW) on transient availability issues.
+    private val primarySynthesisModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-3.5-flash-lite",
-            generationConfig = structuredSynthesisConfig
+            generationConfig = synthesisConfig(ThinkingLevel.MINIMAL, maxTokens = 1024)
         )
     }
 
-    private val reliableFlashModel by lazy {
+    private val fallbackSynthesisModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
-            generationConfig = structuredSynthesisConfig
+            modelName = "gemini-4-hydrogen",
+            generationConfig = synthesisConfig(ThinkingLevel.LOW, maxTokens = 2048)
         )
     }
 
     private val bareFallbackModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = "gemini-3.5-flash-lite",
             generationConfig = plainJsonSynthesisConfig
         )
     }
 
+    fun warmUpSynthesisModel() {
+        runCatching { primarySynthesisModel }
+    }
+
     private val companionPrimaryModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.5-flash-lite",
-            generationConfig = companionConfig
+            modelName = "gemini-4-hydrogen",
+            generationConfig = companionConfig(ThinkingLevel.LOW)
         )
     }
 
-    private val companionReliableModel by lazy {
+    private val companionFallbackModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
-            generationConfig = companionConfig
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = companionConfig(ThinkingLevel.MINIMAL)
         )
     }
 
     private val companionBareModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = "gemini-3.5-flash-lite",
             generationConfig = plainJsonCompanionConfig
         )
     }
 
-    private val achievementConfig = generationConfig {
-        responseMimeType = "application/json"
-        responseSchema = dynamicAchievementSchema
-        maxOutputTokens = 260
-        thinkingConfig = thinkingConfig {
-            thinkingLevel = ThinkingLevel.LOW
-        }
+    private val scpPrimaryModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = scpDossierConfig(ThinkingLevel.LOW)
+        )
+    }
+
+    private val scpFallbackModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = scpDossierConfig(ThinkingLevel.MINIMAL)
+        )
     }
 
     private val achievementPrimaryModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.5-flash-lite",
-            generationConfig = achievementConfig
+            modelName = "gemini-4-hydrogen",
+            generationConfig = achievementConfig(ThinkingLevel.LOW)
         )
     }
 
     private val achievementFallbackModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
-            generationConfig = achievementConfig
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = achievementConfig(ThinkingLevel.MINIMAL)
         )
     }
 
-    private suspend fun executeUnaryWithFallbacks(
+    private fun isTransientAiFailure(e: Exception): Boolean {
+        if (e is RequestTimeoutException || e is QuotaExceededException) {
+            return true
+        }
+        if (e is ServerException) {
+            val msg = e.message.orEmpty().lowercase()
+            if ("app check" in msg || Regex("\\b(?:400|401|403)\\b").containsMatchIn(msg)) {
+                return false
+            }
+            return Regex("\\b(?:429|503|504)\\b").containsMatchIn(msg) ||
+                listOf("unavailable", "overloaded", "high demand", "quota", "rate limit", "deadline exceeded")
+                    .any { it in msg }
+        }
+        return false
+    }
+
+    private suspend fun executeStreamingWithFallbacks(
         prompt: String,
-        attempts: List<Pair<GenerativeModel, Long>>
+        attempts: List<Pair<GenerativeModel, Long>>,
+        onStreamDelta: ((String) -> Unit)? = null
     ): String {
         var lastError: Throwable? = null
         for ((index, pair) in attempts.withIndex()) {
@@ -226,19 +303,27 @@ class AiSynthesisRepository {
             try {
                 val text = withContext(Dispatchers.IO) {
                     withTimeout(timeoutMs) {
-                        generativeModel.generateContent(prompt).text.orEmpty().trim()
+                        val buffer = StringBuilder()
+                        generativeModel.generateContentStream(prompt).collect { chunk ->
+                            val delta = chunk.text
+                            if (!delta.isNullOrEmpty()) {
+                                buffer.append(delta)
+                                onStreamDelta?.invoke(buffer.toString())
+                            }
+                        }
+                        buffer.toString().trim()
                     }
                 }
                 if (text.isNotEmpty()) {
                     return text
                 }
                 lastError = IllegalStateException("Attempt ${index + 1} returned empty text.")
-            } catch (e: CancellationException) {
-                if (e !is kotlinx.coroutines.TimeoutCancellationException) {
-                    throw e
-                }
+            } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
                 Log.w(TAG, "AI attempt ${index + 1} timed out after ${timeoutMs}ms", e)
                 lastError = e
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 val rootCause = generateSequence(e as Throwable) { it.cause }.lastOrNull()
                 Log.w(
@@ -246,6 +331,13 @@ class AiSynthesisRepository {
                     "AI attempt ${index + 1} failed: ${e::class.java.simpleName}: ${e.message} | rootCause=${rootCause?.javaClass?.name}: ${rootCause?.message}",
                     e
                 )
+                if (!isTransientAiFailure(e) && index == 0) {
+                    // Fail fast on App Check / 400/403 unless a schema-less JSON fallback might help parse issues
+                    val msg = e.message.orEmpty().lowercase()
+                    if ("app check" in msg || Regex("\\b(?:401|403)\\b").containsMatchIn(msg)) {
+                        throw e
+                    }
+                }
                 lastError = e
             }
         }
@@ -264,6 +356,10 @@ class AiSynthesisRepository {
         sqlHistoryDigest: String = "",
         excludedResultName: String? = null,
         isMutationUpdate: Boolean = false,
+        catalyst: RoomCatalyst = RoomCatalyst.fromLegacyCondition(condition, room),
+        solarSystemState: SolarSystemState? = null,
+        civilizationCradle: CivilizationCradleState? = null,
+        equippedRelic: DiscoveredElement? = null,
         onPartialName: ((String) -> Unit)? = null
     ): Result<SynthesisDraft> {
         return try {
@@ -272,40 +368,54 @@ class AiSynthesisRepository {
             val prompt = buildFastSynthesisPrompt(
                 reactants = reactants,
                 condition = condition,
+                catalyst = catalyst,
                 userContext = userContext,
                 chamber = chamber,
                 room = room,
                 activeWorld = activeWorld,
                 interplanetaryUnlocked = interplanetaryUnlocked,
                 progression = progression,
+                solarSystemState = solarSystemState,
+                civilizationCradle = civilizationCradle,
+                equippedRelic = equippedRelic,
                 sqlHistoryDigest = sqlHistoryDigest,
                 excludedResultName = excludedResultName,
                 isMutationUpdate = isMutationUpdate
             )
-            val rawJson = executeUnaryWithFallbacks(
+            var lastEmittedName = ""
+            val nameRegex = Regex("\"name\"\\s*:\\s*\"([^\"]{2,36})\"")
+            val rawJson = executeStreamingWithFallbacks(
                 prompt = prompt,
                 attempts = listOf(
-                    fastPrimaryModel to 14_000L,
-                    reliableFlashModel to 22_000L,
-                    bareFallbackModel to 22_000L
-                )
+                    primarySynthesisModel to 12_000L,
+                    fallbackSynthesisModel to 20_000L,
+                    bareFallbackModel to 15_000L
+                ),
+                onStreamDelta = { partial ->
+                    val match = nameRegex.find(partial)?.groupValues?.getOrNull(1)?.trim()
+                    if (!match.isNullOrBlank() && match != lastEmittedName) {
+                        lastEmittedName = match
+                        onPartialName?.invoke(match)
+                    }
+                }
             )
             Result.success(
                 parseFlatSynthesisJson(
                     rawJson = rawJson,
+                    reactants = reactants,
                     chamber = chamber,
+                    room = room,
                     condition = condition,
+                    catalyst = catalyst,
                     reactantCount = reactants.size,
                     activeWorld = activeWorld
                 )
             )
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            Log.e(TAG, "Synthesis timed out", e)
+            Result.failure(IllegalStateException("Reaction timed out. Please retry."))
         } catch (e: CancellationException) {
-            if (e is kotlinx.coroutines.TimeoutCancellationException) {
-                Log.e(TAG, "Synthesis timed out", e)
-                Result.failure(IllegalStateException("Reaction timed out. Please retry."))
-            } else {
-                throw e
-            }
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Firebase AI synthesis failed", e)
             Result.failure(e)
@@ -428,24 +538,60 @@ NOVA PERSONALITY & RULES:
 - Return JSON object with "reply" (1-2 rich conversational paragraphs separated by \n\n) and "suggestions" (1-3 combos with "title", "reactantNames" of length 2..${progression?.maxSlots ?: 3}, "recommendedCondition", "reason"). Prefer exact names from the Curated Inventory Slice when giving one-click combos; if pitching a multi-step recipe requiring an uncrafted step, explain clearly in the reason.
             """.trimIndent()
 
-            val rawJson = executeUnaryWithFallbacks(
+            val rawJson = executeStreamingWithFallbacks(
                 prompt = prompt,
                 attempts = listOf(
-                    companionPrimaryModel to 12_000L,
-                    companionReliableModel to 18_000L,
-                    companionBareModel to 18_000L
+                    companionPrimaryModel to 22_000L,
+                    companionFallbackModel to 30_000L,
+                    companionBareModel to 25_000L
                 )
             )
             Result.success(parseCompanionJson(rawJson))
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            Log.e(TAG, "Companion request timed out", e)
+            Result.failure(IllegalStateException("Lab Companion timed out. Please retry."))
         } catch (e: CancellationException) {
-            if (e is kotlinx.coroutines.TimeoutCancellationException) {
-                Log.e(TAG, "Companion request timed out", e)
-                Result.failure(IllegalStateException("Lab Companion timed out. Please retry."))
-            } else {
-                throw e
-            }
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Companion request failed", e)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun generateScpFieldDossier(
+        element: EnrichedElement,
+        universeSeed: Long,
+        activeWorld: WorldProfile,
+        reactantHint: String
+    ): Result<ScpFieldDossier> {
+        return try {
+            val prompt = """
+Project Aether // Bureau Containment Archive (Seed #$universeSeed):
+Compile a classified 2-page SCP-style Research File for discovered item '${element.element.name}' (${element.element.symbolOrFormula}, tier=${element.element.scaleTier}).
+Lore: ${element.element.lore}
+Lineage: $reactantHint | Active World: ${activeWorld.name}
+Keep tone scientific, deadpan, and PG-13:
+- containmentClass: SAFE, EUCLID, KETER, THAUMIEL, or VERIFIED
+- observationProtocols: Page 1 concise Bureau handling rules (2-3 crisp sentences).
+- redactedTelemetry: Page 1 anomalous sensor stats with subtle [REDACTED] metrics.
+- interceptedLog: Page 2 short intercepted Rover/Citizen/Nova audio or memo transcript (3-4 sentences).
+- isAnomaly: boolean
+            """.trimIndent()
+            val rawJson = executeStreamingWithFallbacks(
+                prompt = prompt,
+                attempts = listOf(
+                    scpPrimaryModel to 22_000L,
+                    scpFallbackModel to 30_000L
+                )
+            )
+            Result.success(parseScpDossierJson(rawJson, element))
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            Log.e(TAG, "SCP dossier request timed out", e)
+            Result.failure(IllegalStateException("Dossier declassification timed out."))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "SCP dossier generation failed", e)
             Result.failure(e)
         }
     }
@@ -477,7 +623,7 @@ $transcript
 Plain text summary only.
             """.trimIndent()
             val summary = withContext(Dispatchers.IO) {
-                withTimeout(6_500L) {
+                withTimeout(8_000L) {
                     companionBareModel.generateContent(prompt).text.orEmpty().trim()
                 }
             }
@@ -510,20 +656,18 @@ Decide if this deserves a fresh, run-unique achievement badge + combinable Workb
 Keep copy PG-13, crisp, and scientific-mysterious.
             """.trimIndent()
 
-            val rawJson = executeUnaryWithFallbacks(
+            val rawJson = executeStreamingWithFallbacks(
                 prompt = prompt,
                 attempts = listOf(
-                    achievementPrimaryModel to 11_000L,
-                    achievementFallbackModel to 16_000L
+                    achievementPrimaryModel to 14_000L,
+                    achievementFallbackModel to 18_000L
                 )
             )
             Result.success(parseDynamicAchievementJson(rawJson, resultElement, comboKey))
+        } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+            Result.success(null)
         } catch (e: CancellationException) {
-            if (e is kotlinx.coroutines.TimeoutCancellationException) {
-                Result.success(null)
-            } else {
-                throw e
-            }
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Dynamic achievement generation skipped", e)
             Result.failure(e)
@@ -571,12 +715,16 @@ Keep copy PG-13, crisp, and scientific-mysterious.
     private fun buildFastSynthesisPrompt(
         reactants: List<DiscoveredElement>,
         condition: ForgeCondition,
+        catalyst: RoomCatalyst,
         userContext: SynthesisUserContext,
         chamber: ForgeChamber,
         room: ForgeRoom,
         activeWorld: WorldProfile,
         interplanetaryUnlocked: Boolean,
         progression: ProgressionSnapshot?,
+        solarSystemState: SolarSystemState?,
+        civilizationCradle: CivilizationCradleState?,
+        equippedRelic: DiscoveredElement?,
         sqlHistoryDigest: String,
         excludedResultName: String?,
         isMutationUpdate: Boolean
@@ -587,91 +735,78 @@ Keep copy PG-13, crisp, and scientific-mysterious.
             isMutateVariant = isMutationUpdate
         )
         val reactantDesc = reactants.joinToString(" + ") { el ->
-            val worldTag = ForgeWorlds.extractWorldTag(el)?.let { " [world:$it]" }.orEmpty()
-            val relicTag = if (el.tags.contains("relic") || el.tags.contains("upgrade")) " [ACHIEVEMENT RELIC]" else ""
-            val coinedTag = if (el.coinedByPlayer) " [MYTHICAL COINED BY PLAYER]" else ""
-            "${el.name} (${el.scaleTier})$worldTag$relicTag$coinedTag"
+            val worldTag = ForgeWorlds.extractWorldTag(el)?.let { "[$it]" }.orEmpty()
+            val relicTag = if (el.tags.contains("relic") || el.tags.contains("upgrade")) "[RELIC]" else ""
+            val coinedTag = if (el.coinedByPlayer) "[COINED]" else ""
+            "${el.name}(${el.scaleTier})$worldTag$relicTag$coinedTag"
         }
         val hasRelicUpgrade = reactants.any { it.tags.contains("relic") || it.tags.contains("upgrade") }
         val roomLens = when (room) {
-            ForgeRoom.MAIN -> "Room MAIN: open infinite crucible — combine anything across physics, limbs/actions, chemistry, objects, places & concepts."
-            ForgeRoom.SOLAR_SYSTEM -> "Room SOLAR SYSTEM: emphasize orbital mechanics, thermal planetary formation (Torrid/Goldilocks/Cryo), moons, asteroids & stars."
-            ForgeRoom.CIVILIZATION -> "Room CIVILIZATION (seeded by ${progression?.foundingSentientBeing?.name ?: "Sentient Being"} on ${activeWorld.name}): grow tools, governance, weird laws, culinary/cultural crafts & cities from scratch."
-            ForgeRoom.CONCEPTS -> "Room WORDS & CONCEPTS (anchored by Caveman Grunts, Mind & Actions): synthesize gestures, emotions, limbs/actions (Waving, Yelling), jokes, philosophies & sciences."
+            ForgeRoom.MAIN -> "Room LAB: open physics, chemistry, limbs/actions, places & concepts."
+            ForgeRoom.SOLAR_SYSTEM -> {
+                val shield = if (solarSystemState?.shieldedBiosphere == true) "Shielded(${solarSystemState.shieldSources.joinToString(",")})" else "Unshielded"
+                "Room SOLAR($shield): orbital mechanics, Torrid/Goldilocks/Cryo worlds, moons, mag-fields & stars."
+            }
+            ForgeRoom.CIVILIZATION -> {
+                val species = civilizationCradle?.foundingSpeciesName ?: progression?.foundingSentientBeing?.name ?: "Being"
+                val prematureGov = civilizationCradle != null &&
+                    CivilizationCradleEvaluator.isPrematureGovernanceAttempt(reactants, catalyst, civilizationCradle)
+                val govWarn = if (prematureGov) " RULE: Governance before Subsistence+Shelter -> return humorous 'Anarchy'!" else ""
+                "Room CIV($species on ${activeWorld.name}): tools, subsistence, culture, cities.$govWarn"
+            }
+            ForgeRoom.CONCEPTS -> {
+                val hasGrunts = reactants.any { it.slug == "caveman_grunts" }
+                val abstractCount = reactants.count { PhilosophicalRelicEvaluator.isAbstractConcept(it) }
+                val special = when {
+                    hasGrunts -> " Grunts+object->pure concept(topic='concept')."
+                    abstractCount >= 2 -> " 2 abstract concepts->Philosophical Relic/Doctrine(scaleTier='consciousness',topic='philosophical_relic')."
+                    else -> ""
+                }
+                "Room WORDS: gestures, emotions, limbs/actions, wit & philosophy.$special"
+            }
         }
         val chamberRule = when (chamber) {
-            ForgeChamber.MATTER -> "Chamber MATTER: favor physics, subatomic particles, chemistry (Carbon, Nitrogen, Oxygen, Water, Stone, Flour, Sugar, Oven, Architecture), alloys & electronics."
-            ForgeChamber.COSMOS -> "Chamber PLANETS: forge distinctive primordial planets (e.g. Earth, Ocean World, Volcanic World, Cryo Moon with scaleTier='planet'), moons, or stars."
-            ForgeChamber.LIFE_BIO -> "Chamber LIFE & BIO: evolve step-by-step on ${activeWorld.name}: Proto-Cell -> Plants/Algae, Fish -> Lizard -> Mammal -> Human; plus anatomy/limbs (Hands, Mouth, Feet, Eggs) and Hunting/Farming (scaleTier='life_tech')."
-            ForgeChamber.CIVILIZATION -> "Chamber CIVILIZATION on '${activeWorld.name}' (${activeWorld.biomeHint}): forge settlements, societies, governance, weird cultural concepts, culinary multi-step crafts (e.g. Cake), tech & cities adapted to that world (scaleTier='civilization')."
-            ForgeChamber.CONSCIOUSNESS -> "Chamber MIND & EMOTION: consciousness, words, actions (Waving, Yelling), feelings, philosophies, bureaucracy, and sensory life (e.g. Human+Oxygen->Breath; scaleTier='consciousness')."
-            ForgeChamber.MOVEMENT -> "Chamber MOVEMENT & KINEMATICS: locomotion, limbs in motion (Walking, Bipedal stride), velocity & metric distances in kilometers (km, km/h)."
-            ForgeChamber.PARADOX -> "Chamber PARADOX: unstable superheavy elements decay down toward Lead (Pb, 82) with 'decay', or spark wild surreal/mythical emergent leaps ('emerge') like Bipedal Fish in shoes."
+            ForgeChamber.MATTER -> "Chamber MATTER: particles, chemistry, food, alloys & matter."
+            ForgeChamber.COSMOS -> "Chamber PLANETS: planets(scaleTier='planet'), moons, stars."
+            ForgeChamber.LIFE_BIO -> "Chamber LIFE(${activeWorld.name}): biology, limbs(Hands,Mouth,Feet), creatures, farming."
+            ForgeChamber.CIVILIZATION -> "Chamber CIV(${activeWorld.name}): settlements, crafts, culture(scaleTier='civilization')."
+            ForgeChamber.CONSCIOUSNESS -> "Chamber MIND: words, actions(Waving,Yelling), emotions, logic(scaleTier='consciousness')."
+            ForgeChamber.MOVEMENT -> "Chamber MOVEMENT: locomotion, velocity & km metrics."
+            ForgeChamber.PARADOX -> "Chamber PARADOX: decay toward Lead-82 or surreal leaps(Bipedal Fish)."
         }
-        val progressionGateLine = progression?.let {
-            if (!it.planetaryCivReady) {
-                "\nPROGRESSION EPOCH: ${it.currentEpoch.shortLabel} (${it.currentEpoch.title}). Planetary Civilization is NOT established yet—keep scale realistic before Type I empires (do NOT output futuristic space empires unless Human+Architecture+Subsistence+Planet exist)."
-            } else {
-                "\nPROGRESSION EPOCH: ${it.currentEpoch.shortLabel} — Planetary Civilization achieved; wild cultural, scientific, geographical & absurd concepts are in full bloom."
+        val extra = buildString {
+            if (room == ForgeRoom.MAIN && equippedRelic != null) {
+                append("\nEquipped 5th-slot Relic: '${equippedRelic.name}' — bend outcome subtly through it.")
             }
-        }.orEmpty()
-        val upgradeLine = if (hasRelicUpgrade) {
-            "\nWORKBENCH UPGRADE MODE: An Achievement Relic is slotted — refine or upgrade the paired element into a higher-order STEM invention, tool, or calibrated metric milestone!"
-        } else {
-            ""
-        }
-        val crossWorldLine = if (interplanetaryUnlocked) {
-            "\nCross-world fusion unlocked: reactants from different worlds may fuse interplanetary wonders."
-        } else {
-            ""
-        }
-        val historyLine = if (lineageWeight >= 35 && sqlHistoryDigest.isNotBlank()) {
-            "\nPLAYER HISTORY TELEMETRY:\n$sqlHistoryDigest"
-        } else {
-            ""
-        }
-        val mutationLine = if (!excludedResultName.isNullOrBlank()) {
-            "\nMUTATE: Must NOT return '$excludedResultName'; pick a genuinely different result."
-        } else {
-            ""
+            if (progression != null && !progression.planetaryCivReady) {
+                append("\nEpoch ${progression.currentEpoch.shortLabel}: keep pre-Type-I realistic scale.")
+            }
+            if (hasRelicUpgrade) append("\nRelic Upgrade active: refine paired item.")
+            if (interplanetaryUnlocked) append("\nInterplanetary fusion active.")
+            if (lineageWeight >= 45 && sqlHistoryDigest.isNotBlank()) {
+                append("\nHistory: ${sqlHistoryDigest.take(120)}")
+            }
+            if (!excludedResultName.isNullOrBlank()) {
+                append("\nMUTATE: Must NOT return '$excludedResultName'.")
+            }
         }
 
         return """
-AetherForge infinite synthesis:
-Inputs (${reactants.size} reactants): $reactantDesc
-Condition: ${condition.label} (${condition.shortHint})
-$roomLens
-$chamberRule$progressionGateLine$upgradeLine$crossWorldLine
-PLAYER UNIVERSE PROFILE:
-${userContext.toPromptBlock(lineageWeight)}$historyLine$mutationLine
-
-SYNTHESIS PHILOSOPHY:
-1. Science & Math Core: Ground physics, atomic, molecular, biological & metric km reactions in real science and SI units (km, km/h, K, MeV).
-2. Anything Goes + Actions & Limbs: Every combination MUST yield something meaningful—from particles, anatomy/limbs (Hands, Mouth, Feet), and everyday actions (Hands+Being->Waving, Mouth+Caveman Grunts->Yelling) to multi-step culinary/tech recipes (Flour+Eggs+Sugar+Water+Oven->Cake) or weird concepts (Fish+Feet+Shoes->Bipedal Fish who still has to swim because of gills!).
-3. Real-World Name vs Mythical Coinage: Set "isRealWorldConcept"=true for anything that already exists in real life (keep its true real-world name, e.g. 'Water', 'Cake', 'Waving', 'State of Florida'). Set "isRealWorldConcept"=false ONLY for brand-new mythical, whimsical, or never-before-existed concepts (e.g. 'Bipedal Fish', 'Chrono-Toast') so the player can coin a custom name.
-4. Hitchhiker's Guide Wit: Keep names crisp (1-3 words max) and write lore with dry, deadpan cosmic humor when pairs are weird or cross-domain.
-
-Return JSON object with keys:
-- "name": 1-3 crisp words ONLY.
-- "symbol": short formula/symbol (e.g. "H₂O", "km", "Pb-82", "🐟👟").
-- "emoji": single emoji.
-- "scaleTier": one of ${ScaleTier.entries.joinToString(",") { it.id }}.
-- "direction": "ascend", "decay", or "emerge".
-- "lore": 1 short paragraph (1-2 sentences, <= 170 chars) clearly defining what formed and why.
-- "byproduct": optional 1-2 word secondary output or "".
-- "chain": optional arrow cascade like "Ds-271 -> Ra -> Lead (82)" or "".
-- "topic": 1 lowercase thematic tag (e.g. "fusion", "action", "limb", "food", "paradox").
-- "isRealWorldConcept": boolean (true for real existing concepts, false ONLY for brand-new mythical/never-existed inventions).
-- "detectorCharge": "positive", "neutral", or "negative".
-- "detectorMass": "light", "medium", or "heavy".
-- "showerIntensity": number in 0.2..1.0.
+Synthesize AetherForge combo -> crisp JSON.
+Inputs: $reactantDesc | Catalyst: ${catalyst.label} (${catalyst.promptDirective})
+$roomLens | $chamberRule$extra
+Lens: ${userContext.thematicLens.label}${userContext.customInterests.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()}
+Rules: Real-world items keep real names (isRealWorldConcept=true: Water, Cake, Waving, Florida). Brand-new mythical inventions get isRealWorldConcept=false (Bipedal Fish, Chrono-Toast). Include dry Hitchhiker's wit in novaNote & lore.
         """.trimIndent()
     }
 
     private fun parseFlatSynthesisJson(
         rawJson: String,
+        reactants: List<DiscoveredElement>,
         chamber: ForgeChamber,
+        room: ForgeRoom,
         condition: ForgeCondition,
+        catalyst: RoomCatalyst,
         reactantCount: Int,
         activeWorld: WorldProfile
     ): SynthesisDraft {
@@ -697,8 +832,15 @@ Return JSON object with keys:
             .replace(Regex("[^a-z0-9_\\-]"), "")
             .take(24)
 
+        val isRelicMint = room == ForgeRoom.CONCEPTS &&
+            reactants.count { PhilosophicalRelicEvaluator.isAbstractConcept(it) } >= 2
+
         val baseTags = buildList {
             if (topicTag.isNotBlank()) add(topicTag)
+            if (isRelicMint || topicTag == "philosophical_relic") {
+                add("philosophical_relic")
+                add("relic")
+            }
             if (chamber == ForgeChamber.MOVEMENT) add("movement")
             if (!isRealWorld) add("mythical")
             add(chamber.id)
@@ -772,13 +914,51 @@ Return JSON object with keys:
             .filter { it.isNotEmpty() }
             .take(4)
 
+        val parsedAnim = ReactionAnimationType.fromId(root.optString("animationType", ""))
+            ?: ReactionChoreographyEvaluator.classify(
+                reactants = reactants,
+                catalyst = catalyst,
+                room = room,
+                resultScale = scale,
+                direction = direction
+            )
+        val novaNote = root.optString("novaNote", "").trim().take(160)
+            .ifBlank { "Logged $name under ${catalyst.label}; Bureau sensors remain mildly astonished." }
+
         return SynthesisDraft(
             primary = primary,
             byproducts = byproducts,
             chainSteps = chainSteps,
             reactionDirection = direction,
             reactionExplanation = lore,
-            detectorTelemetry = parsedTelemetry
+            detectorTelemetry = parsedTelemetry,
+            animationType = parsedAnim,
+            novaNote = novaNote,
+            bucketTag = topicTag.takeIf { it.isNotBlank() }
+        )
+    }
+
+    private fun parseScpDossierJson(rawJson: String, element: EnrichedElement): ScpFieldDossier {
+        val clean = extractJsonObject(rawJson)
+        val root = JSONObject(clean)
+        return ScpFieldDossier(
+            slug = element.element.slug,
+            elementName = element.element.name,
+            containmentClass = root.optString("containmentClass", "EUCLID").trim().uppercase().take(16),
+            observationProtocols = root.optString(
+                "observationProtocols",
+                "Maintain standard Observatory-09 observation distance while cataloging ${element.element.name}."
+            ).trim().take(420),
+            redactedTelemetry = root.optString(
+                "redactedTelemetry",
+                "Spectral signature: ${element.element.symbolOrFormula.ifBlank { "NOMINAL" }} | Anomaly drift: [REDACTED]"
+            ).trim().take(420),
+            interceptedLog = root.optString(
+                "interceptedLog",
+                "NOVA-LOG: Specimen '${element.element.name}' politely refused to stay inside its petri dish and filed a zoning variance."
+            ).trim().take(520),
+            isAnomaly = root.optBoolean("isAnomaly", element.isPurpleMythical),
+            generatedByModel = "gemini-4-hydrogen"
         )
     }
 

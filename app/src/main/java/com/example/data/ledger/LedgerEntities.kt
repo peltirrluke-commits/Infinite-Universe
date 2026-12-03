@@ -74,3 +74,20 @@ data class ArchivedHistoryEntity(
     val lastTimestampMs: Long,
     val archivedAtMs: Long
 )
+
+@Entity(
+    tableName = "item_dossiers",
+    indices = [Index(value = ["createdAtMs"])]
+)
+data class ItemDossierEntity(
+    @PrimaryKey val slug: String,
+    val elementName: String,
+    val containmentClass: String,
+    val observationProtocols: String,
+    val redactedTelemetry: String,
+    val interceptedLog: String,
+    val isAnomaly: Boolean,
+    val generatedByModel: String,
+    val createdAtMs: Long
+)
+

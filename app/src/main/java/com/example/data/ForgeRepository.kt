@@ -17,8 +17,10 @@ import com.example.model.ForgeWorlds
 import com.example.model.GlobalElementStat
 import com.example.model.GlobalRecipeStat
 import com.example.model.RarityTier
+import com.example.model.ReactionChoreographyEvaluator
 import com.example.model.ReactionDirection
 import com.example.model.ReactionOutcome
+import com.example.model.RoomCatalyst
 import com.example.model.ScaleTier
 import com.example.model.SynthesisDraft
 import com.example.model.SynthesizedItemDraft
@@ -409,7 +411,8 @@ class ForgeRepository(
         chamber: ForgeChamber,
         room: ForgeRoom,
         activeWorld: WorldProfile,
-        activeEpoch: Int
+        activeEpoch: Int,
+        catalyst: RoomCatalyst
     ): Result<ReactionOutcome> {
         val userPath = "users/$userId"
         return try {
@@ -425,7 +428,7 @@ class ForgeRepository(
                 draft.primary
             }
 
-            val recipeFormula = "${reactants.joinToString(" + ") { it.name }} (${condition.label})"
+            val recipeFormula = "${reactants.joinToString(" + ") { it.name }} (${catalyst.label})"
             val userRef = db.collection("users").document(uid)
             val recipeRef = userRef.collection("recipes").document(comboKey)
 
@@ -439,29 +442,36 @@ class ForgeRepository(
                 }
             }
 
-            // Update global stats for each brand-new personal discovery
+            // Update global stats and recipe usage in parallel to minimize synthesis latency
             val discovererName = universe.displayName.trim().ifBlank { "Explorer" }.take(40)
-            val globalStatsMap = mutableMapOf<String, GlobalElementStat>()
             val allDrafts = listOf(normalizedPrimary) + draft.byproducts
-            for (item in allDrafts) {
-                val isNew = newlyDiscoveredDrafts.any { it.slug == item.slug }
-                val stat = if (isNew) {
-                    registerGlobalDiscovery(uid, discovererName, item)
-                } else {
-                    fetchSingleGlobalStat(item.slug)
+            val (globalStatsMap, globalRecipeStat) = coroutineScope {
+                val itemStatDeferreds = allDrafts.map { item ->
+                    val isNew = newlyDiscoveredDrafts.any { it.slug == item.slug }
+                    async {
+                        val stat = if (isNew) {
+                            registerGlobalDiscovery(uid, discovererName, item)
+                        } else {
+                            fetchSingleGlobalStat(item.slug)
+                        }
+                        item.slug to stat
+                    }
                 }
-                if (stat != null) {
-                    globalStatsMap[item.slug] = stat
+                val recipeStatDeferred = async {
+                    recordGlobalRecipeUsage(
+                        uid = uid,
+                        discovererName = discovererName,
+                        comboKey = comboKey,
+                        primary = normalizedPrimary,
+                        reactants = reactants,
+                        room = room
+                    )
                 }
+                val resolvedStats = itemStatDeferreds.awaitAll()
+                    .mapNotNull { (slug, stat) -> stat?.let { slug to it } }
+                    .toMap()
+                resolvedStats to recipeStatDeferred.await()
             }
-            val globalRecipeStat = recordGlobalRecipeUsage(
-                uid = uid,
-                discovererName = discovererName,
-                comboKey = comboKey,
-                primary = normalizedPrimary,
-                reactants = reactants,
-                room = room
-            )
 
             val newUniquesGained = newlyDiscoveredDrafts.count { item ->
                 val stat = globalStatsMap[item.slug]
@@ -500,7 +510,7 @@ class ForgeRepository(
                 batch.set(
                     recipeRef,
                     mapOf(
-                        "condition" to condition.id,
+                        "condition" to catalyst.id,
                         "ingredientNames" to reactants.map { it.name },
                         "primarySlug" to normalizedPrimary.slug,
                         "primaryName" to normalizedPrimary.name,
@@ -600,6 +610,13 @@ class ForgeRepository(
                 bpEnriched to newlyDiscoveredDrafts.any { it.slug == bp.slug }
             }
 
+            val resolvedAnim = draft.animationType ?: ReactionChoreographyEvaluator.classify(
+                reactants = reactants,
+                catalyst = catalyst,
+                room = room,
+                resultScale = draft.primary.scaleTier,
+                direction = draft.reactionDirection
+            )
             Result.success(
                 ReactionOutcome(
                     comboKey = comboKey,
@@ -614,7 +631,10 @@ class ForgeRepository(
                     wasRecalled = false,
                     unlockedCornerNow = unlockedCornerNow,
                     detectorTelemetry = draft.detectorTelemetry,
-                    globalRecipeStat = globalRecipeStat
+                    globalRecipeStat = globalRecipeStat,
+                    catalyst = catalyst,
+                    animationType = resolvedAnim,
+                    novaNote = draft.novaNote
                 )
             )
         } catch (e: CancellationException) {

@@ -217,4 +217,61 @@ class ExampleRobolectricTest {
       db.close()
     }
   }
+
+  @Test
+  fun `room item_dossiers persistence and MIGRATION_2_3 work seamlessly`() = kotlinx.coroutines.test.runTest {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val db = androidx.room.Room.inMemoryDatabaseBuilder(
+      context,
+      com.example.data.ledger.AetherLedgerDatabase::class.java
+    )
+      .addMigrations(com.example.data.ledger.AetherLedgerDatabase.MIGRATION_1_2, com.example.data.ledger.AetherLedgerDatabase.MIGRATION_2_3)
+      .allowMainThreadQueries()
+      .build()
+    try {
+      val repo = com.example.data.ledger.LedgerRepository(db.ledgerDao(), db)
+      val dossier = com.example.data.ledger.ItemDossierEntity(
+        slug = "bipedal_fish",
+        elementName = "Bipedal Fish",
+        containmentClass = "Euclid-Observatory",
+        observationProtocols = "Keep within 10 meters of tidal basin.",
+        redactedTelemetry = "GILL_O2=98% [REDACTED] SNEAKER_TREAD=EXCELLENT",
+        interceptedLog = "Specimen requested waterproof laces at 04:12 UTC.",
+        isAnomaly = true,
+        generatedByModel = "offline-bureau",
+        createdAtMs = 123456L
+      )
+      repo.saveItemDossier(dossier)
+      val loaded = repo.getItemDossier("bipedal_fish")
+      assertEquals("Bipedal Fish", loaded?.elementName)
+      assertEquals("Euclid-Observatory", loaded?.containmentClass)
+      assertTrue(loaded?.isAnomaly == true)
+
+      // Verify MIGRATION_2_3 SQL executes cleanly on a raw SQLite DB
+      val sqliteDb = android.database.sqlite.SQLiteDatabase.create(null)
+      try {
+        val frameworkSupportDb = androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory()
+          .create(
+            androidx.sqlite.db.SupportSQLiteOpenHelper.Configuration.builder(context)
+              .name(null)
+              .callback(object : androidx.sqlite.db.SupportSQLiteOpenHelper.Callback(2) {
+                override fun onCreate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                  // v2 baseline before MIGRATION_2_3
+                }
+                override fun onUpgrade(db: androidx.sqlite.db.SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+              })
+              .build()
+          ).writableDatabase
+        com.example.data.ledger.AetherLedgerDatabase.MIGRATION_2_3.migrate(frameworkSupportDb)
+        frameworkSupportDb.execSQL(
+          "INSERT INTO item_dossiers (slug, elementName, containmentClass, observationProtocols, redactedTelemetry, interceptedLog, isAnomaly, generatedByModel, createdAtMs) VALUES ('x', 'X', 'Safe', 'P', 'T', 'L', 0, 'm', 1)"
+        )
+        frameworkSupportDb.close()
+      } finally {
+        sqliteDb.close()
+      }
+    } finally {
+      db.close()
+    }
+  }
 }
