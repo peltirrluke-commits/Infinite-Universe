@@ -1,14 +1,17 @@
 package com.example.data
 
 import com.example.model.CornerAnchor
+import com.example.model.CosmicProgressionEvaluator
 import com.example.model.CraftRecipe
 import com.example.model.DiscoveredElement
 import com.example.model.EnrichedElement
 import com.example.model.ForgeChamber
 import com.example.model.ForgeCondition
 import com.example.model.ForgeIds
+import com.example.model.ForgeRoom
 import com.example.model.ForgeWorlds
 import com.example.model.GlobalElementStat
+import com.example.model.GlobalRecipeStat
 import com.example.model.RarityTier
 import com.example.model.ReactionDirection
 import com.example.model.ReactionOutcome
@@ -33,6 +36,7 @@ class LocalSandboxForgeRepository : ForgeDataSource {
     private val sandboxElements = MutableStateFlow<List<DiscoveredElement>>(emptyList())
     private val sandboxRecipes = MutableStateFlow<List<CraftRecipe>>(emptyList())
     private val sandboxGlobalStats = MutableStateFlow<Map<String, GlobalElementStat>>(emptyMap())
+    private val sandboxGlobalRecipes = MutableStateFlow<Map<String, GlobalRecipeStat>>(emptyMap())
 
     override fun observeUserUniverse(userId: String): Flow<UserUniverse?> = sandboxUniverse.asStateFlow()
 
@@ -140,6 +144,35 @@ class LocalSandboxForgeRepository : ForgeDataSource {
         return sandboxGlobalStats.value.filterKeys { it in slugs }
     }
 
+    override suspend fun fetchGlobalRecipeStat(comboKey: String): GlobalRecipeStat? {
+        return sandboxGlobalRecipes.value[comboKey]
+    }
+
+    override suspend fun seedCavemanGrunts(userId: String, existingSlugs: Set<String>): Result<Unit> {
+        if ("caveman_grunts" in existingSlugs || sandboxElements.value.any { it.slug == "caveman_grunts" }) {
+            return Result.success(Unit)
+        }
+        val seed = CosmicProgressionEvaluator.cavemanGruntsSeedElement().copy(
+            discoveredByName = "AetherForge",
+            discoveredAt = Timestamp.now()
+        )
+        sandboxElements.update { current -> current + seed }
+        sandboxGlobalStats.update { current ->
+            current + (seed.slug to GlobalElementStat(
+                slug = seed.slug,
+                name = seed.name,
+                symbolOrFormula = seed.symbolOrFormula,
+                emoji = seed.emoji,
+                scaleTier = seed.scaleTier,
+                discoveryCount = 250L,
+                firstDiscovererUid = "cosmos",
+                firstDiscovererName = "AetherForge",
+                isRealWorldConcept = true
+            ))
+        }
+        return Result.success(Unit)
+    }
+
     override suspend fun recordSynthesis(
         userId: String,
         universe: UserUniverse,
@@ -150,6 +183,7 @@ class LocalSandboxForgeRepository : ForgeDataSource {
         draft: SynthesisDraft,
         isMutationUpdate: Boolean,
         chamber: ForgeChamber,
+        room: ForgeRoom,
         activeWorld: WorldProfile,
         activeEpoch: Int
     ): Result<ReactionOutcome> {
@@ -170,6 +204,7 @@ class LocalSandboxForgeRepository : ForgeDataSource {
         val newModels = mutableListOf<DiscoveredElement>()
         val updatedStats = sandboxGlobalStats.value.toMutableMap()
 
+        val discovererName = universe.displayName.trim().ifBlank { "Explorer" }.take(40)
         allDrafts.forEach { item ->
             if (item.slug !in existingElementSlugs && newSlugs.add(item.slug)) {
                 newModels.add(
@@ -184,6 +219,8 @@ class LocalSandboxForgeRepository : ForgeDataSource {
                         recipeFormula = formula,
                         reactionDirection = draft.reactionDirection.id,
                         starter = false,
+                        isRealWorldConcept = item.isRealWorldConcept,
+                        discoveredByName = discovererName,
                         discoveredAt = now
                     )
                 )
@@ -194,7 +231,9 @@ class LocalSandboxForgeRepository : ForgeDataSource {
                     emoji = item.emoji,
                     scaleTier = item.scaleTier.id,
                     discoveryCount = 1L,
-                    firstDiscovererUid = userId
+                    firstDiscovererUid = userId,
+                    firstDiscovererName = discovererName,
+                    isRealWorldConcept = item.isRealWorldConcept
                 )
             }
         }
@@ -206,6 +245,23 @@ class LocalSandboxForgeRepository : ForgeDataSource {
             merged.values.toList()
         }
         sandboxGlobalStats.value = updatedStats
+
+        val existingRecipeStat = sandboxGlobalRecipes.value[comboKey]
+        val nextRecipeStat = if (existingRecipeStat == null) {
+            GlobalRecipeStat(
+                comboKey = comboKey,
+                primarySlug = normalizedPrimary.slug,
+                primaryName = normalizedPrimary.name,
+                ingredientNames = reactants.map { it.name },
+                roomId = room.id,
+                craftCount = 1L,
+                firstDiscovererUid = userId,
+                firstDiscovererName = discovererName
+            )
+        } else {
+            existingRecipeStat.copy(craftCount = existingRecipeStat.craftCount + 1L)
+        }
+        sandboxGlobalRecipes.update { it + (comboKey to nextRecipeStat) }
 
         val recipe = CraftRecipe(
             comboKey = comboKey,
@@ -262,7 +318,9 @@ class LocalSandboxForgeRepository : ForgeDataSource {
                 chainSteps = draft.chainSteps,
                 direction = draft.reactionDirection,
                 explanation = draft.reactionExplanation,
-                wasRecalled = false
+                wasRecalled = false,
+                detectorTelemetry = draft.detectorTelemetry,
+                globalRecipeStat = nextRecipeStat
             )
         )
     }
@@ -276,6 +334,11 @@ class LocalSandboxForgeRepository : ForgeDataSource {
         val cleanName = newName.trim().take(64)
         if (cleanName.isBlank()) {
             return Result.failure(IllegalArgumentException("Name cannot be empty."))
+        }
+        if (element.starter || element.isRealWorldConcept) {
+            return Result.failure(
+                IllegalArgumentException("Real-world discoveries keep their official name. Only Mythical uncharted concepts can be coined!")
+            )
         }
         val wasAlreadyCoined = element.coinedByPlayer
         val nextTags = (element.tags + "coined").distinct().take(5)

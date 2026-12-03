@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.RocketLaunch
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -121,6 +122,17 @@ import com.example.ui.theme.StarlightWhite
 import com.example.ui.theme.VoidObsidian
 import kotlin.math.roundToInt
 
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import com.example.model.ForgeRoom
+import com.example.model.SolarOrbitBand
+import com.example.model.SolarSystemState
+import com.example.ui.theme.FirstDiscoveryGold
+import com.example.ui.theme.MythicalPurple
+import kotlinx.coroutines.launch
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ForgeWorkspaceScreen(
@@ -128,6 +140,8 @@ fun ForgeWorkspaceScreen(
     elements: List<EnrichedElement>,
     recipes: List<CraftRecipe> = emptyList(),
     interactive: ForgeInteractiveState,
+    isUnattestedSandbox: Boolean = false,
+    onSelectRoom: (ForgeRoom) -> Unit = {},
     onSelectChamber: (ForgeChamber) -> Unit,
     onSelectActiveWorld: (String) -> Unit,
     onActivatePlanetAndSwitchToCiv: (DiscoveredElement) -> Unit,
@@ -191,6 +205,56 @@ fun ForgeWorkspaceScreen(
             uniqueCount = uniqueCount,
             clearanceLevel = clearanceRank.level
         )
+    }
+    val dockedReactants = remember(interactive.selectedSlots) {
+        interactive.selectedSlots.filterNotNull()
+    }
+    val improbabilityMetrics = remember(
+        elements,
+        progression,
+        dockedReactants,
+        interactive.selectedCondition,
+        interactive.activeChamber,
+        interactive.activeRoom,
+        recipes,
+        universe.coinedCount,
+        interactive.improbabilitySpikePercent
+    ) {
+        val paradoxCount = recipes.count { it.comboKey.contains("__${ForgeChamber.PARADOX.id}") }
+        val uniqueCount = elements.count { it.rarity == RarityTier.UNIQUE }
+        EvolutionMetrics.evaluateImprobability(
+            elements = elements,
+            progression = progression,
+            dockedReactants = dockedReactants,
+            condition = interactive.selectedCondition,
+            chamber = interactive.activeChamber,
+            room = interactive.activeRoom,
+            paradoxCount = paradoxCount,
+            uniqueCount = uniqueCount,
+            coinedCount = universe.coinedCount.toInt(),
+            spikePercent = interactive.improbabilitySpikePercent
+        )
+    }
+
+    val roomPagerState = rememberPagerState(initialPage = interactive.activeRoom.ordinal) {
+        ForgeRoom.entries.size
+    }
+    val roomScope = rememberCoroutineScope()
+    LaunchedEffect(interactive.activeRoom) {
+        if (roomPagerState.currentPage != interactive.activeRoom.ordinal) {
+            roomPagerState.animateScrollToPage(interactive.activeRoom.ordinal)
+        }
+    }
+    LaunchedEffect(roomPagerState.settledPage) {
+        val targetRoom = ForgeRoom.entries[roomPagerState.settledPage]
+        if (targetRoom != interactive.activeRoom) {
+            if (progression.isRoomUnlocked(targetRoom)) {
+                onSelectRoom(targetRoom)
+            } else {
+                onSelectRoom(targetRoom)
+                roomPagerState.animateScrollToPage(interactive.activeRoom.ordinal)
+            }
+        }
     }
 
     var rootPositionInRoot by remember { mutableStateOf(Offset.Zero) }
@@ -259,7 +323,7 @@ fun ForgeWorkspaceScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // 0. Compact Cockpit Header: Chamber Selector + Utility Dock (2x/3x, Chain, Bench, Nova, Clearance Rank)
+            // 0. Compact Cockpit Header: 4 Swipeable Forge Rooms + Chamber Selector + Utility Dock
             item {
                 Surface(
                     color = CosmicSurfaceElevated.copy(alpha = 0.72f),
@@ -271,6 +335,64 @@ fun ForgeWorkspaceScreen(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ForgeRoom.entries.forEach { room ->
+                                val selected = interactive.activeRoom == room
+                                val unlocked = progression.isRoomUnlocked(room)
+                                FilterChip(
+                                    selected = selected,
+                                    onClick = {
+                                        onSelectRoom(room)
+                                        if (unlocked) {
+                                            roomScope.launch {
+                                                roomPagerState.animateScrollToPage(room.ordinal)
+                                            }
+                                        }
+                                    },
+                                    label = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            if (!unlocked) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Lock,
+                                                    contentDescription = "${room.label} locked",
+                                                    tint = NebulaMuted,
+                                                    modifier = Modifier.size(12.dp)
+                                                )
+                                            }
+                                            Text(
+                                                text = "${room.emoji} ${room.shortLabel}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
+                                            )
+                                        }
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = room.accent.copy(alpha = 0.24f),
+                                        selectedLabelColor = room.accent,
+                                        containerColor = if (unlocked) CosmicSurface else CosmicSurface.copy(alpha = 0.42f),
+                                        labelColor = if (unlocked) NebulaMuted else NebulaMuted.copy(alpha = 0.5f)
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = selected,
+                                        borderColor = if (unlocked) CosmicOutline else CosmicOutline.copy(alpha = 0.35f),
+                                        selectedBorderColor = room.accent
+                                    ),
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("room_tab_${room.id}")
+                                )
+                            }
+                        }
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -498,45 +620,58 @@ fun ForgeWorkspaceScreen(
                             overflow = TextOverflow.Ellipsis
                         )
 
-                        if (wildTelemetry.isWildTerritory || progression.nonStarterCount >= 6) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                color = wildTelemetry.auraShiftAccent.copy(alpha = 0.14f),
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, wildTelemetry.auraShiftAccent.copy(alpha = 0.55f)),
+                                modifier = Modifier.testTag("improbability_hud_badge")
                             ) {
+                                Text(
+                                    text = "♾️ IMPROBABILITY ${"%.1f".format(improbabilityMetrics.totalPercent)}% • ${improbabilityMetrics.ratioLabel}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = wildTelemetry.auraShiftAccent,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                            if (wildTelemetry.showBureauBadge) {
                                 Surface(
-                                    color = wildTelemetry.auraShiftAccent.copy(alpha = 0.14f),
+                                    color = CosmicSurface,
                                     shape = CircleShape,
-                                    border = BorderStroke(1.dp, wildTelemetry.auraShiftAccent.copy(alpha = 0.5f)),
-                                    modifier = Modifier.testTag("improbability_hud_badge")
+                                    border = BorderStroke(1.dp, MoltenGold.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable(onClick = onOpenBureauDossier)
+                                        .testTag("bureau_telemetry_hud_badge")
                                 ) {
                                     Text(
-                                        text = "♾️ IMPROBABILITY ${wildTelemetry.improbabilityRatio}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                        color = wildTelemetry.auraShiftAccent,
-                                        fontWeight = FontWeight.Bold,
+                                        text = "🛰️ ${wildTelemetry.bureauBadgeText}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MoltenGold,
                                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                     )
                                 }
-                                if (wildTelemetry.showBureauBadge) {
-                                    Surface(
-                                        color = CosmicSurface,
-                                        shape = CircleShape,
-                                        border = BorderStroke(1.dp, MoltenGold.copy(alpha = 0.45f)),
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .clickable(onClick = onOpenBureauDossier)
-                                            .testTag("bureau_telemetry_hud_badge")
-                                    ) {
-                                        Text(
-                                            text = "🛰️ ${wildTelemetry.bureauBadgeText}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MoltenGold,
-                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                        )
-                                    }
+                            }
+                            if (isUnattestedSandbox) {
+                                Surface(
+                                    color = CosmicSurface,
+                                    shape = CircleShape,
+                                    border = BorderStroke(1.dp, NebulaMuted.copy(alpha = 0.45f)),
+                                    modifier = Modifier.testTag("sandbox_telemetry_badge")
+                                ) {
+                                    Text(
+                                        text = stringResource(id = R.string.sandbox_telemetry_badge),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = NebulaMuted,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    )
                                 }
                             }
                         }
@@ -558,10 +693,177 @@ fun ForgeWorkspaceScreen(
                 }
             }
 
-            // 0b. Active Planet & Interplanetary Checkpoint Card (when working in Planets / Life & Bio / Civilization)
-            if (interactive.activeChamber == ForgeChamber.COSMOS ||
-                interactive.activeChamber == ForgeChamber.LIFE_BIO ||
-                interactive.activeChamber == ForgeChamber.CIVILIZATION
+            // 0b. Swipeable Forge Room Stage (Main Room / Solar System / Civilization / Words & Concepts)
+            item {
+                HorizontalPager(
+                    state = roomPagerState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("forge_room_pager")
+                ) { pageIndex ->
+                    val pageRoom = ForgeRoom.entries[pageIndex]
+                    when (pageRoom) {
+                        ForgeRoom.MAIN -> {
+                            Surface(
+                                color = CosmicSurfaceElevated.copy(alpha = 0.85f),
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, IonCyan.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("room_stage_main")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = "⚛️ MAIN FORGE ROOM • ANYTHING GOES",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = IonCyan,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "Combine 2–${progression.maxSlots} reactants across atoms, places, limbs, foods & oddities. Everything feeds your unified Masterlist.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = NebulaMuted
+                                    )
+                                }
+                            }
+                        }
+
+                        ForgeRoom.SOLAR_SYSTEM -> {
+                            SolarSystemOrbitCard(
+                                solarState = progression.solarSystemState,
+                                activeWorldSlug = activeWorld.slug,
+                                onInspectPlanet = onInspectElement,
+                                onSelectWorld = onSelectActiveWorld
+                            )
+                        }
+
+                        ForgeRoom.CIVILIZATION -> {
+                            val foundingBeing = progression.foundingSentientBeing
+                            Surface(
+                                color = CosmicSurfaceElevated,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, ScaleCivilizationColor.copy(alpha = 0.5f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("room_stage_civilization")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "🏛️ CIVILIZATION • ${activeWorld.emoji} ${activeWorld.name}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = ScaleCivilizationColor,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = if (foundingBeing != null) {
+                                                    "Seeded from scratch by ${foundingBeing.emoji} ${foundingBeing.name}. Craft tools, shelters, laws & culture!"
+                                                } else {
+                                                    "Craft any Sentient Being + Planet to found society from scratch."
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = NebulaMuted
+                                            )
+                                        }
+                                        if (foundingBeing != null) {
+                                            AssistChip(
+                                                onClick = { onDockElement(foundingBeing) },
+                                                label = {
+                                                    Text(
+                                                        text = "Dock ${foundingBeing.emoji} ${foundingBeing.name}",
+                                                        style = MaterialTheme.typography.labelSmall
+                                                    )
+                                                },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("dock_founding_being_button")
+                                            )
+                                        }
+                                    }
+                                    ActiveWorldBannerCard(
+                                        hasForgedPlanet = progression.hasPlanet,
+                                        availableWorlds = availableWorlds,
+                                        activeWorld = activeWorld,
+                                        checkpoint = checkpointStatus,
+                                        onSelectWorld = onSelectActiveWorld
+                                    )
+                                }
+                            }
+                        }
+
+                        ForgeRoom.CONCEPTS -> {
+                            val gruntsElement = elements.firstOrNull {
+                                it.element.slug == "caveman_grunts" || it.element.name.equals("Caveman Grunts", ignoreCase = true)
+                            }?.element
+                            Surface(
+                                color = CosmicSurfaceElevated,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, AstralViolet.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("room_stage_concepts")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "💬 WORDS, ACTIONS & CONCEPTS",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = AstralViolet,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = "Try Caveman Grunts + Mouth -> Yelling, Hands + Being -> Waving, or Fish + Feet + Shoes -> Bipedal Fish.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = NebulaMuted
+                                            )
+                                        }
+                                        if (gruntsElement != null) {
+                                            AssistChip(
+                                                onClick = { onDockElement(gruntsElement) },
+                                                label = {
+                                                    Text(
+                                                        text = "🗣️ Dock Grunts",
+                                                        style = MaterialTheme.typography.labelSmall
+                                                    )
+                                                },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("dock_caveman_grunts_button")
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 0c. Active Planet Banner when not already in Civilization or Solar System room stage
+            if (interactive.activeRoom == ForgeRoom.MAIN && (
+                    interactive.activeChamber == ForgeChamber.COSMOS ||
+                    interactive.activeChamber == ForgeChamber.LIFE_BIO ||
+                    interactive.activeChamber == ForgeChamber.CIVILIZATION
+                )
             ) {
                 item {
                     ActiveWorldBannerCard(
@@ -594,7 +896,8 @@ fun ForgeWorkspaceScreen(
                     onCornerDragEnd = { completeDrag() },
                     onCornerDragCancel = { draggedElement = null },
                     activeAura = interactive.activeVisualAura,
-                    collisionPulseKey = interactive.collisionPulseKey
+                    collisionPulseKey = interactive.collisionPulseKey,
+                    detectorTelemetry = interactive.lastDetectorTelemetry
                 )
             }
 
@@ -1320,6 +1623,151 @@ private fun ActiveWorldBannerCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun SolarSystemOrbitCard(
+    solarState: SolarSystemState,
+    activeWorldSlug: String,
+    onInspectPlanet: (EnrichedElement) -> Unit,
+    onSelectWorld: (String) -> Unit
+) {
+    Surface(
+        color = CosmicSurfaceElevated,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(
+            1.dp,
+            if (solarState.biosphereIgnited) EmeraldNebula.copy(alpha = 0.65f) else ScalePlanetColor.copy(alpha = 0.5f)
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("room_stage_solar_system")
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "☀️ SOLAR SYSTEM ORBIT BAY",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ScalePlanetColor,
+                    fontWeight = FontWeight.Bold
+                )
+                Surface(
+                    color = if (solarState.biosphereIgnited) EmeraldNebula.copy(alpha = 0.16f) else CosmicSurface,
+                    shape = CircleShape,
+                    border = BorderStroke(1.dp, if (solarState.biosphereIgnited) EmeraldNebula else CosmicOutline)
+                ) {
+                    Text(
+                        text = if (solarState.biosphereIgnited) "🌿 Biosphere Ignited" else "Needs Star + Goldilocks Planet",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (solarState.biosphereIgnited) EmeraldNebula else NebulaMuted,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            if (solarState.stars.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    solarState.stars.forEach { star ->
+                        FilterChip(
+                            selected = true,
+                            onClick = { onInspectPlanet(star) },
+                            label = {
+                                Text(
+                                    text = "${star.element.emoji} Central Star: ${star.element.name}",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MoltenGold.copy(alpha = 0.18f),
+                                selectedLabelColor = MoltenGold
+                            ),
+                            modifier = Modifier.minimumInteractiveComponentSize()
+                        )
+                    }
+                }
+            }
+
+            SolarOrbitBand.entries.forEach { band ->
+                val bandPlanets = when (band) {
+                    SolarOrbitBand.INNER_TORRID -> solarState.innerPlanets
+                    SolarOrbitBand.GOLDILOCKS -> solarState.goldilocksPlanets
+                    SolarOrbitBand.OUTER_CRYO -> solarState.outerPlanets
+                }
+                Surface(
+                    color = CosmicSurface,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, band.accent.copy(alpha = if (bandPlanets.isNotEmpty()) 0.6f else 0.25f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = band.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = band.accent,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = band.tempHint,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NebulaMuted
+                            )
+                        }
+                        if (bandPlanets.isEmpty()) {
+                            Text(
+                                text = "No planets orbiting this band yet.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NebulaMuted.copy(alpha = 0.7f)
+                            )
+                        } else {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                bandPlanets.forEach { slot ->
+                                    val isSelectedWorld = slot.element.element.slug == activeWorldSlug
+                                    FilterChip(
+                                        selected = isSelectedWorld,
+                                        onClick = { onSelectWorld(slot.element.element.slug) },
+                                        label = {
+                                            Text(
+                                                text = "${slot.element.element.emoji} ${slot.element.element.name}",
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = band.accent.copy(alpha = 0.22f),
+                                            selectedLabelColor = band.accent,
+                                            containerColor = CosmicSurfaceElevated,
+                                            labelColor = StarlightWhite
+                                        ),
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun ReactionOutcomeCard(
     outcome: ReactionOutcome,
     isSynthesizing: Boolean,
@@ -1332,12 +1780,11 @@ private fun ReactionOutcomeCard(
 ) {
     val primary = outcome.primary
     val worldTag = remember(primary.element) { ForgeWorlds.extractWorldTag(primary.element) }
-    val borderAccent = if (primary.rarity == RarityTier.UNIQUE) {
-        RarityUniqueColor
-    } else if (outcome.primaryIsNew) {
-        MoltenGold
-    } else {
-        CosmicOutlineBright
+    val borderAccent = when {
+        primary.isPurpleMythical -> MythicalPurple
+        primary.isGoldFirstDiscovery || outcome.primaryIsNew -> FirstDiscoveryGold
+        primary.rarity == RarityTier.UNIQUE -> RarityUniqueColor
+        else -> CosmicOutlineBright
     }
 
     Card(
@@ -1498,6 +1945,32 @@ private fun ReactionOutcomeCard(
                                 )
                             }
                         }
+                        RarityBadge(rarity = primary.rarity)
+                        when {
+                            primary.isPurpleMythical -> MythicalPurpleBadge(
+                                label = primary.firstDiscovererLabel ?: "Mythical Discovery",
+                                modifier = Modifier.testTag("mythical_purple_badge")
+                            )
+                            primary.isGoldFirstDiscovery -> FirstDiscoveredGoldBadge(
+                                label = primary.firstDiscovererLabel ?: "First Real-World Discovery",
+                                modifier = Modifier.testTag("first_discovery_gold_badge")
+                            )
+                        }
+                        outcome.globalRecipeStat?.let { stat ->
+                            Surface(
+                                color = CosmicSurface,
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, CosmicOutline),
+                                modifier = Modifier.testTag("recipe_popularity_badge")
+                            ) {
+                                Text(
+                                    text = stat.popularityLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NebulaMuted,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         Text(
                             text = if (primary.globalCount <= 1L && primary.rarity == RarityTier.UNIQUE) {
                                 "1 explorer (Only You)"
@@ -1518,14 +1991,12 @@ private fun ReactionOutcomeCard(
                 color = StarlightWhite.copy(alpha = 0.9f)
             )
 
-            val canCoinDiscovery = !primary.element.starter &&
-                (primary.rarity == RarityTier.UNIQUE || outcome.primaryIsNew || primary.element.coinedByPlayer)
-            if (canCoinDiscovery) {
+            if (primary.canBeCoined) {
                 OutlinedButton(
                     onClick = { onCoinDiscovery(primary) },
                     shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, RarityUniqueColor.copy(alpha = 0.72f)),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = RarityUniqueColor),
+                    border = BorderStroke(1.dp, MythicalPurple.copy(alpha = 0.8f)),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MythicalPurple),
                     modifier = Modifier
                         .fillMaxWidth()
                         .minimumInteractiveComponentSize()
@@ -1538,10 +2009,10 @@ private fun ReactionOutcomeCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = when {
-                            primary.element.coinedByPlayer -> "Coined: \"${primary.element.name}\" • Rename"
-                            primary.rarity == RarityTier.UNIQUE -> "1-of-1 Unique! Coin & Name This Find"
-                            else -> "New Find! Coin Your Own Name"
+                        text = if (primary.element.coinedByPlayer) {
+                            "Coined: \"${primary.element.name}\" • Rename Mythical Find"
+                        } else {
+                            "Mythical Uncharted Find! Coin & Name"
                         },
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold
@@ -1755,11 +2226,16 @@ private fun ElementTrayChip(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            if (enriched.rarity == RarityTier.UNIQUE) {
-                Box(
+            when {
+                enriched.isPurpleMythical -> Box(
                     modifier = Modifier
                         .size(7.dp)
-                        .background(RarityUniqueColor, CircleShape)
+                        .background(MythicalPurple, CircleShape)
+                )
+                enriched.isGoldFirstDiscovery || enriched.rarity == RarityTier.UNIQUE -> Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .background(FirstDiscoveryGold, CircleShape)
                 )
             }
         }

@@ -598,7 +598,7 @@ class ForgeModelsTest {
         assertFalse(type1NodePreCiv.reachedByAggregate)
         assertTrue(preCivTimeline.last().key == "mark_type3")
 
-        // Bug #3: Deep library (>5000 complexity points) with planetaryCivReady == true reaches Type III (3.00)
+        // Bug #3: Calibrated two-term Kardashev curve (Epoch V starts >= 1.00, ~1,000 items -> ~2.00, 4,000 items -> 3.00)
         val fullCivLibrary = listOf(
             el("earth", "Earth", ScaleTier.PLANET, RarityTier.UNCOMMON, tsSeconds = 10L),
             el("plants", "Plants", ScaleTier.LIFE_TECH, RarityTier.UNCOMMON, listOf("plant"), tsSeconds = 20L),
@@ -606,7 +606,7 @@ class ForgeModelsTest {
             el("human", "Human", ScaleTier.LIFE_TECH, RarityTier.UNCOMMON, listOf("human"), tsSeconds = 40L),
             el("farming", "Farming", ScaleTier.LIFE_TECH, RarityTier.UNCOMMON, listOf("farming"), tsSeconds = 50L),
             el("architecture", "Architecture", ScaleTier.MATERIAL, RarityTier.RARE, listOf("architecture"), tsSeconds = 60L)
-        ) + (1..65).map { idx ->
+        ) + (1..12).map { idx ->
             el(
                 slug = "cosmic_relic_$idx",
                 name = "Cosmic Relic $idx",
@@ -621,17 +621,32 @@ class ForgeModelsTest {
         assertEquals(CosmicEpoch.PLANETARY_CIVILIZATION, civSnap.currentEpoch)
 
         val civEval = EvolutionMetrics.evaluateEvolution(fullCivLibrary, manyRecipes, progression = civSnap)
-        assertTrue("Expected >5000 complexity points, got ${civEval.complexityPoints}", civEval.complexityPoints > 5000)
-        assertTrue("Expected Type II+ (>2.00) at ${civEval.complexityPoints} pts, got ${civEval.aggregateKardashev}", civEval.aggregateKardashev > 2.00f)
+        assertTrue("Expected >= 1.00 Type I at Epoch V, got ${civEval.aggregateKardashev}", civEval.aggregateKardashev >= 1.00f)
 
-        val galacticLibrary = fullCivLibrary + (66..220).map { idx ->
+        val stellarLibrary = fullCivLibrary + (13..994).map { idx ->
             el(
-                slug = "cosmic_relic_$idx",
-                name = "Cosmic Relic $idx",
+                slug = "stellar_node_$idx",
+                name = "Stellar Node $idx",
                 scale = ScaleTier.COSMIC,
-                rarity = RarityTier.UNIQUE,
-                tags = listOf("upgrade", "relic"),
+                rarity = RarityTier.RARE,
+                tags = listOf("stellar"),
                 tsSeconds = 100L + idx
+            )
+        }
+        val stellarEval = EvolutionMetrics.evaluateEvolution(stellarLibrary, manyRecipes, progression = civSnap)
+        assertTrue(
+            "Expected ~Type II (~1.90..2.20) near 1,000 items, got ${stellarEval.aggregateKardashev}",
+            stellarEval.aggregateKardashev in 1.90f..2.20f
+        )
+
+        val galacticLibrary = stellarLibrary + (995..3994).map { idx ->
+            el(
+                slug = "galactic_node_$idx",
+                name = "Galactic Node $idx",
+                scale = ScaleTier.COSMIC,
+                rarity = RarityTier.RARE,
+                tags = listOf("galactic"),
+                tsSeconds = 1000L + idx
             )
         }
         val galacticEval = EvolutionMetrics.evaluateEvolution(galacticLibrary, manyRecipes, progression = civSnap)
@@ -644,7 +659,7 @@ class ForgeModelsTest {
     }
 
     @Test
-    fun localSandboxRepository_renameElementCoinsUniqueFindAndUpdatesUniverse() = kotlinx.coroutines.test.runTest {
+    fun localSandboxRepository_enforcesGoldRealWorldLockAndPurpleMythicalCoining() = kotlinx.coroutines.test.runTest {
         val repo = com.example.data.LocalSandboxForgeRepository()
         repo.ensureUserUniverse("u_mom", "Mom").getOrThrow()
 
@@ -656,7 +671,8 @@ class ForgeModelsTest {
                 emoji = "🐊",
                 scaleTier = ScaleTier.CIVILIZATION,
                 lore = "Mostly harmless peninsula of oranges and improbable headlines.",
-                tags = listOf("paradox", "geography")
+                tags = listOf("paradox", "geography"),
+                isRealWorldConcept = true
             ),
             byproducts = emptyList(),
             chainSteps = listOf("Ocean + Heat -> Humid Coast", "Humid Coast + Improbability -> State of Florida"),
@@ -665,7 +681,7 @@ class ForgeModelsTest {
         )
         val universe0 = repo.observeUserUniverse("u_mom").first()!!
         val elements0 = repo.observeElements("u_mom").first()
-        val outcome = repo.recordSynthesis(
+        val realWorldOutcome = repo.recordSynthesis(
             userId = "u_mom",
             universe = universe0,
             existingElementSlugs = elements0.map { it.slug }.toSet(),
@@ -675,28 +691,170 @@ class ForgeModelsTest {
             draft = stateOfFloridaDraft,
             isMutationUpdate = false,
             chamber = ForgeChamber.CIVILIZATION,
+            room = com.example.model.ForgeRoom.CIVILIZATION,
             activeWorld = ForgeWorlds.DEFAULT_WORLD,
             activeEpoch = 5
         ).getOrThrow()
 
-        assertEquals(RarityTier.UNIQUE, outcome.primary.rarity)
-        val universe1 = repo.observeUserUniverse("u_mom").first()!!
-        assertEquals(5, universe1.activeEpoch)
+        assertEquals(RarityTier.UNIQUE, realWorldOutcome.primary.rarity)
+        assertTrue(realWorldOutcome.primary.isGoldFirstDiscovery)
+        assertFalse(realWorldOutcome.primary.canBeCoined)
+        assertEquals("First Discovered by Mom", realWorldOutcome.primary.firstDiscovererLabel)
+        assertTrue(realWorldOutcome.globalRecipeStat != null)
+        assertTrue(repo.renameElement("u_mom", universe0, realWorldOutcome.primary.element, "Mom's Florida").isFailure)
 
+        val bipedalFishDraft = com.example.model.SynthesisDraft(
+            primary = com.example.model.SynthesizedItemDraft(
+                slug = "bipedal_fish",
+                name = "Bipedal Fish",
+                symbolOrFormula = "🐟👟",
+                emoji = "🐟",
+                scaleTier = ScaleTier.LIFE_TECH,
+                lore = "A fish sporting a straight spine and sneakers, still commuting by gill.",
+                tags = listOf("limb", "humor", "sentient"),
+                isRealWorldConcept = false
+            ),
+            byproducts = emptyList(),
+            chainSteps = emptyList(),
+            reactionDirection = ReactionDirection.EMERGE,
+            reactionExplanation = "Footwear met aquatic ambition."
+        )
+        val elements1 = repo.observeElements("u_mom").first()
+        val mythicalOutcome = repo.recordSynthesis(
+            userId = "u_mom",
+            universe = repo.observeUserUniverse("u_mom").first()!!,
+            existingElementSlugs = elements1.map { it.slug }.toSet(),
+            comboKey = "feet__fish__shoes__ambient",
+            condition = ForgeCondition.AMBIENT,
+            reactants = elements1.take(2),
+            draft = bipedalFishDraft,
+            isMutationUpdate = false,
+            chamber = ForgeChamber.LIFE_BIO,
+            room = com.example.model.ForgeRoom.MAIN,
+            activeWorld = ForgeWorlds.DEFAULT_WORLD,
+            activeEpoch = 5
+        ).getOrThrow()
+
+        assertTrue(mythicalOutcome.primary.isPurpleMythical)
+        assertTrue(mythicalOutcome.primary.canBeCoined)
+
+        val universe1 = repo.observeUserUniverse("u_mom").first()!!
         val coined = repo.renameElement(
             userId = "u_mom",
             universe = universe1,
-            element = outcome.primary.element,
-            newName = "Mom's Florida"
+            element = mythicalOutcome.primary.element,
+            newName = "Gill-Walker 3000"
         ).getOrThrow()
 
-        assertEquals("Mom's Florida", coined.element.name)
+        assertEquals("Gill-Walker 3000", coined.element.name)
         assertTrue(coined.element.coinedByPlayer)
         assertTrue(coined.element.tags.contains("coined"))
-        assertEquals("Mom's Florida", coined.globalStat?.name)
+        assertEquals("Gill-Walker 3000", coined.globalStat?.name)
 
         val universe2 = repo.observeUserUniverse("u_mom").first()!!
         assertEquals(1L, universe2.coinedCount)
-        assertTrue(universe2.recentElementNames.contains("Mom's Florida"))
+        assertTrue(universe2.recentElementNames.contains("Gill-Walker 3000"))
+    }
+
+    @Test
+    fun fourRoomsSolarOrbitsImprobabilityAndLimbRecipes_behaveConsistently() {
+        fun el(
+            slug: String,
+            name: String,
+            scale: ScaleTier,
+            rarity: RarityTier = RarityTier.UNCOMMON,
+            tags: List<String> = emptyList()
+        ) = EnrichedElement(
+            DiscoveredElement(slug = slug, name = name, scaleTier = scale.id, tags = tags),
+            GlobalElementStat(slug = slug, name = name, discoveryCount = 10L),
+            rarity
+        )
+
+        val items = listOf(
+            el("sol_star", "Sun", ScaleTier.COSMIC, tags = listOf("star")),
+            el("lava_world", "Lava World", ScaleTier.PLANET, tags = listOf("volcanic")),
+            el("earth", "Earth", ScaleTier.PLANET, tags = listOf("habitable")),
+            el("ice_giant", "Ice Giant", ScaleTier.PLANET, tags = listOf("cryo")),
+            el("bipedal_fish", "Bipedal Fish", ScaleTier.LIFE_TECH, tags = listOf("sentient", "bipedal"))
+        )
+        val snap = CosmicProgressionEvaluator.evaluate(items, emptyList())
+        assertTrue(snap.solarSystemUnlocked)
+        assertTrue(snap.civilizationUnlocked)
+        assertTrue(snap.conceptsUnlocked)
+        assertTrue(snap.shouldAutoGrantCavemanGrunts)
+        assertEquals("Bipedal Fish", snap.foundingSentientBeing?.name)
+        assertTrue(snap.solarSystemState.biosphereIgnited)
+        assertEquals(1, snap.solarSystemState.innerPlanets.size)
+        assertEquals(1, snap.solarSystemState.goldilocksPlanets.size)
+        assertEquals(1, snap.solarSystemState.outerPlanets.size)
+
+        val improbTwo = EvolutionMetrics.evaluateImprobability(
+            elements = items,
+            progression = snap,
+            dockedReactants = items.take(2).map { it.element },
+            condition = ForgeCondition.AMBIENT,
+            chamber = ForgeChamber.MATTER,
+            room = com.example.model.ForgeRoom.MAIN,
+            paradoxCount = 0,
+            uniqueCount = 0,
+            coinedCount = 0
+        )
+        val improbChaosCross = EvolutionMetrics.evaluateImprobability(
+            elements = items,
+            progression = snap,
+            dockedReactants = items.take(4).map { it.element },
+            condition = ForgeCondition.QUANTUM_CHAOS,
+            chamber = ForgeChamber.PARADOX,
+            room = com.example.model.ForgeRoom.CONCEPTS,
+            paradoxCount = 3,
+            uniqueCount = 1,
+            coinedCount = 1,
+            spikePercent = 12f
+        )
+        assertTrue(improbChaosCross.totalPercent > improbTwo.totalPercent)
+        assertTrue(improbChaosCross.ratioLabel.startsWith("2^"))
+
+        val waving = OfflineReactionEngine.synthesizeOffline(
+            reactants = listOf(
+                DiscoveredElement(slug = "hands", name = "Hands", scaleTier = ScaleTier.LIFE_TECH.id),
+                DiscoveredElement(slug = "human", name = "Human", scaleTier = ScaleTier.LIFE_TECH.id)
+            ),
+            condition = ForgeCondition.AMBIENT
+        )
+        assertEquals("Waving", waving.primary.name)
+        assertTrue(waving.primary.isRealWorldConcept)
+
+        val yelling = OfflineReactionEngine.synthesizeOffline(
+            reactants = listOf(
+                DiscoveredElement(slug = "caveman_grunts", name = "Caveman Grunts", scaleTier = ScaleTier.CONSCIOUSNESS.id),
+                DiscoveredElement(slug = "mouth", name = "Mouth", scaleTier = ScaleTier.LIFE_TECH.id)
+            ),
+            condition = ForgeCondition.AMBIENT
+        )
+        assertEquals("Yelling", yelling.primary.name)
+
+        val bipedal = OfflineReactionEngine.synthesizeOffline(
+            reactants = listOf(
+                DiscoveredElement(slug = "fish", name = "Fish", scaleTier = ScaleTier.LIFE_TECH.id),
+                DiscoveredElement(slug = "feet", name = "Feet", scaleTier = ScaleTier.LIFE_TECH.id),
+                DiscoveredElement(slug = "shoes", name = "Shoes", scaleTier = ScaleTier.MATERIAL.id)
+            ),
+            condition = ForgeCondition.AMBIENT
+        )
+        assertEquals("Bipedal Fish", bipedal.primary.name)
+        assertFalse(bipedal.primary.isRealWorldConcept)
+
+        val cake = OfflineReactionEngine.synthesizeOffline(
+            reactants = listOf(
+                DiscoveredElement(slug = "flour", name = "Flour", scaleTier = ScaleTier.MATERIAL.id),
+                DiscoveredElement(slug = "eggs", name = "Eggs", scaleTier = ScaleTier.LIFE_TECH.id),
+                DiscoveredElement(slug = "sugar", name = "Sugar", scaleTier = ScaleTier.MOLECULE.id),
+                DiscoveredElement(slug = "water", name = "Water", scaleTier = ScaleTier.MOLECULE.id),
+                DiscoveredElement(slug = "oven", name = "Oven", scaleTier = ScaleTier.CIVILIZATION.id)
+            ),
+            condition = ForgeCondition.STELLAR_HEAT
+        )
+        assertEquals("Cake", cake.primary.name)
+        assertTrue(cake.primary.isRealWorldConcept)
     }
 }

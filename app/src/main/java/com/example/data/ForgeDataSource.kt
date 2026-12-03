@@ -5,8 +5,10 @@ import com.example.model.DiscoveredElement
 import com.example.model.EnrichedElement
 import com.example.model.ForgeChamber
 import com.example.model.ForgeCondition
+import com.example.model.ForgeRoom
 import com.example.model.ForgeWorlds
 import com.example.model.GlobalElementStat
+import com.example.model.GlobalRecipeStat
 import com.example.model.ReactionOutcome
 import com.example.model.SynthesisDraft
 import com.example.model.ThematicLens
@@ -23,6 +25,8 @@ interface ForgeDataSource {
     suspend fun updateCosmicLens(userId: String, lens: ThematicLens, customInterests: String): Result<Unit>
     suspend fun getRecipe(userId: String, comboKey: String): Result<CraftRecipe?>
     suspend fun fetchGlobalStats(slugs: List<String>): Map<String, GlobalElementStat>
+    suspend fun fetchGlobalRecipeStat(comboKey: String): GlobalRecipeStat?
+    suspend fun seedCavemanGrunts(userId: String, existingSlugs: Set<String>): Result<Unit>
     suspend fun recordSynthesis(
         userId: String,
         universe: UserUniverse,
@@ -33,6 +37,7 @@ interface ForgeDataSource {
         draft: SynthesisDraft,
         isMutationUpdate: Boolean,
         chamber: ForgeChamber = ForgeChamber.MATTER,
+        room: ForgeRoom = ForgeRoom.MAIN,
         activeWorld: WorldProfile = ForgeWorlds.DEFAULT_WORLD,
         activeEpoch: Int = universe.activeEpoch
     ): Result<ReactionOutcome>

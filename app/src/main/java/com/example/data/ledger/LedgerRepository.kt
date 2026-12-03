@@ -17,7 +17,10 @@ enum class LedgerSortMode(val label: String) {
     RECENT("Recent")
 }
 
-class LedgerRepository(private val dao: LedgerDao) {
+class LedgerRepository(
+    private val dao: LedgerDao,
+    private val database: AetherLedgerDatabase? = null
+) {
 
     fun observeLedger(userId: String, sortMode: LedgerSortMode): Flow<List<ElementUsageStatEntity>> {
         return when (sortMode) {
@@ -49,12 +52,16 @@ class LedgerRepository(private val dao: LedgerDao) {
         userId: String,
         windowNumber: Int,
         keepNewestCount: Int = 18
-    ): Int = dao.archiveOldestSynthesisEvents(
-        userId = userId,
-        keepNewestCount = keepNewestCount,
-        batchLabel = "Window #$windowNumber Fold",
-        nowMs = System.currentTimeMillis()
-    )
+    ): Int {
+        val archived = dao.archiveOldestSynthesisEvents(
+            userId = userId,
+            keepNewestCount = keepNewestCount,
+            batchLabel = "Window #$windowNumber Fold",
+            nowMs = System.currentTimeMillis()
+        )
+        database?.invalidationTracker?.refreshVersionsAsync()
+        return archived
+    }
 
     suspend fun saveNovaWindowSnapshot(
         userId: String,
@@ -195,6 +202,7 @@ class LedgerRepository(private val dao: LedgerDao) {
             timestampMs = now,
             event = event
         )
+        database?.invalidationTracker?.refreshVersionsAsync()
     }
 
     /**

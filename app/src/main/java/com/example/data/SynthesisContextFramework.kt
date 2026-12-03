@@ -25,10 +25,15 @@ data class SynthesisUserContext(
     val localDayPhase: String,
     val regionName: String
 ) {
-    fun toPromptBlock(): String {
-        val historyText = recentDiscoveries.takeLast(12).joinToString(", ")
+    fun toPromptBlock(lineageWeightPercent: Int = 50): String {
+        val recentCount = when {
+            lineageWeightPercent <= 15 -> 4
+            lineageWeightPercent <= 40 -> 8
+            else -> 12
+        }
+        val historyText = recentDiscoveries.takeLast(recentCount).joinToString(", ")
             .ifBlank { "Big Bang starter particles only" }
-        val tagsText = emergentTags.take(8).joinToString(", ")
+        val tagsText = emergentTags.take(if (lineageWeightPercent <= 15) 3 else 8).joinToString(", ")
             .ifBlank { "primordial, physics" }
         val interestsText = customInterests.trim()
             .ifBlank { "general science & cosmic discovery" }
@@ -36,6 +41,14 @@ data class SynthesisUserContext(
             "none yet"
         } else {
             unlockedCorners.joinToString(", ")
+        }
+        val lineageGuidance = when {
+            lineageWeightPercent <= 15 ->
+                "LINEAGE WEIGHT ($lineageWeightPercent%): Prioritize strict real-world physics/chemistry/biology over past themes."
+            lineageWeightPercent <= 45 ->
+                "LINEAGE WEIGHT ($lineageWeightPercent%): Balance grounded science with subtle thematic echoes from this player's trajectory."
+            else ->
+                "LINEAGE WEIGHT ($lineageWeightPercent%): High divergence active — weave this player's coined motifs, humor, and lore richly into emergent discoveries."
         }
 
         return """
@@ -47,11 +60,25 @@ data class SynthesisUserContext(
             - Recent Discoveries & Coined Trajectory: $historyText
             - Emergent Themes So Far: $tagsText
             - Temporal/Locale Flavor: $localDayPhase in $regionName
+            - $lineageGuidance
         """.trimIndent()
     }
 }
 
 object SynthesisContextBuilder {
+    fun computeLineageWeight(
+        activeEpoch: Int,
+        chamber: com.example.model.ForgeChamber,
+        isMutateVariant: Boolean
+    ): Int = when {
+        isMutateVariant -> 85
+        chamber == com.example.model.ForgeChamber.PARADOX -> 75
+        activeEpoch >= 5 -> 75
+        activeEpoch == 4 -> 65
+        activeEpoch == 3 -> 35
+        else -> 10
+    }
+
     fun fromUniverse(universe: UserUniverse): SynthesisUserContext {
         val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
         val dayPhase = when (hour) {

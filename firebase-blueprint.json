@@ -132,6 +132,14 @@
           "type": "boolean",
           "description": "True if the player custom-named or coined this discovery."
         },
+        "isRealWorldConcept": {
+          "type": "boolean",
+          "description": "True if existing real-world concept; false for brand-new mythical inventions."
+        },
+        "discoveredByName": {
+          "type": "string",
+          "description": "Display name of the explorer attributed for discovering this item."
+        },
         "discoveredAt": {
           "type": "string",
           "format": "date-time",
@@ -254,6 +262,14 @@
           "type": "string",
           "description": "UID of the first player globally to forge this element."
         },
+        "firstDiscovererName": {
+          "type": "string",
+          "description": "Username of the first player globally to forge this element."
+        },
+        "isRealWorldConcept": {
+          "type": "boolean",
+          "description": "True if existing real-world concept; false for mythical inventions."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time",
@@ -275,6 +291,62 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "GlobalRecipeStat": {
+      "title": "GlobalRecipeStat",
+      "description": "Community-wide recipe popularity and first discoverer attribution per comboKey.",
+      "type": "object",
+      "properties": {
+        "primarySlug": {
+          "type": "string",
+          "description": "Canonical slug of primary synthesis output."
+        },
+        "primaryName": {
+          "type": "string",
+          "description": "Display name of primary synthesis output."
+        },
+        "ingredientNames": {
+          "type": "array",
+          "description": "2 to 5 input reactant names."
+        },
+        "roomId": {
+          "type": "string",
+          "enum": ["main", "solar_system", "civilization", "concepts"],
+          "description": "Forge room in which this recipe was forged."
+        },
+        "craftCount": {
+          "type": "integer",
+          "description": "Total community craft count for this recipe (>= 1)."
+        },
+        "firstDiscovererUid": {
+          "type": "string",
+          "description": "UID of the first player to discover this recipe."
+        },
+        "firstDiscovererName": {
+          "type": "string",
+          "description": "Username of the first player to discover this recipe."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "primarySlug",
+        "primaryName",
+        "ingredientNames",
+        "roomId",
+        "craftCount",
+        "firstDiscovererUid",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -288,11 +360,15 @@
     },
     "/users/{userId}/recipes/{comboKey}": {
       "schema": { "$ref": "#/entities/CraftRecipe" },
-      "description": "User's saved 2- and 3-reactant crafting recipes."
+      "description": "User's saved 2- to 5-reactant crafting recipes."
     },
     "/globalElements/{elementSlug}": {
       "schema": { "$ref": "#/entities/GlobalElementStat" },
       "description": "Global discovery counters for Common-to-Unique rarity categorization."
+    },
+    "/globalRecipes/{comboKey}": {
+      "schema": { "$ref": "#/entities/GlobalRecipeStat" },
+      "description": "Global recipe craft counts and first-discoverer attribution."
     }
   }
 }

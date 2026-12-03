@@ -59,6 +59,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -75,6 +76,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.model.CornerAnchor
 import com.example.model.CrucibleVisualAura
+import com.example.model.DetectorCharge
+import com.example.model.DetectorMassClass
+import com.example.model.DetectorTelemetry
 import com.example.model.DiscoveredElement
 import com.example.model.ForgeCondition
 import com.example.model.NovaFieldAlert
@@ -85,12 +89,15 @@ import com.example.ui.theme.AstralViolet
 import com.example.ui.theme.CosmicOutline
 import com.example.ui.theme.CosmicSurface
 import com.example.ui.theme.CosmicSurfaceElevated
+import com.example.ui.theme.FirstDiscoveryGold
 import com.example.ui.theme.IonCyan
 import com.example.ui.theme.MoltenGold
+import com.example.ui.theme.MythicalPurple
 import com.example.ui.theme.NebulaMuted
 import com.example.ui.theme.PlasmaRose
 import com.example.ui.theme.StarlightWhite
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 @Composable
@@ -142,6 +149,52 @@ fun RarityBadge(
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Bold,
             color = rarity.color,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+fun FirstDiscoveredGoldBadge(
+    label: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = FirstDiscoveryGold.copy(alpha = 0.18f),
+        shape = CircleShape,
+        border = BorderStroke(1.2.dp, FirstDiscoveryGold.copy(alpha = 0.85f)),
+        modifier = modifier
+    ) {
+        Text(
+            text = "★ $label",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = FirstDiscoveryGold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+fun MythicalPurpleBadge(
+    label: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = MythicalPurple.copy(alpha = 0.2f),
+        shape = CircleShape,
+        border = BorderStroke(1.2.dp, MythicalPurple.copy(alpha = 0.85f)),
+        modifier = modifier
+    ) {
+        Text(
+            text = "🔮 $label",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = MythicalPurple,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
         )
     }
@@ -301,7 +354,8 @@ fun CrucibleOrbitalCanvas(
     onCornerDragCancel: () -> Unit,
     modifier: Modifier = Modifier,
     activeAura: CrucibleVisualAura = CrucibleVisualAura.STANDARD,
-    collisionPulseKey: Int = 0
+    collisionPulseKey: Int = 0,
+    detectorTelemetry: DetectorTelemetry = DetectorTelemetry()
 ) {
     val haptics = LocalHapticFeedback.current
     val shockwaveProgress = remember { Animatable(0f) }
@@ -481,6 +535,61 @@ fun CrucibleOrbitalCanvas(
                             start = Offset(center.x + rInner * cos(rad).toFloat(), center.y + rInner * sin(rad).toFloat()),
                             end = Offset(center.x + rOuter * cos(rad).toFloat(), center.y + rOuter * sin(rad).toFloat()),
                             strokeWidth = 3f * (1f - shock) + 0.8f
+                        )
+                    }
+
+                    // Bubble-chamber detector spiral / deflection tracks driven by Gemini telemetry
+                    val trackCount = (3 + (detectorTelemetry.showerIntensity * 3f).roundToInt()).coerceIn(3, 6)
+                    val curveSign = when (detectorTelemetry.charge) {
+                        DetectorCharge.POSITIVE -> 1f
+                        DetectorCharge.NEGATIVE -> -1f
+                        DetectorCharge.NEUTRAL -> 0f
+                    }
+                    val curlStrength = when (detectorTelemetry.massClass) {
+                        DetectorMassClass.LIGHT -> 1.35f
+                        DetectorMassClass.MEDIUM -> 0.80f
+                        DetectorMassClass.HEAVY -> 0.34f
+                    }
+                    val seedAngleDeg = (detectorTelemetry.primarySlugSeed % 360).toFloat()
+                    for (tIndex in 0 until trackCount) {
+                        val baseAngle = Math.toRadians(
+                            (seedAngleDeg + tIndex * (360f / trackCount)).toDouble()
+                        ).toFloat()
+                        val trackColor = when {
+                            detectorTelemetry.charge == DetectorCharge.POSITIVE -> IonCyan
+                            detectorTelemetry.charge == DetectorCharge.NEGATIVE -> PlasmaRose
+                            tIndex % 2 == 0 -> ringSecondaryAccent
+                            else -> ringPrimaryAccent
+                        }.copy(alpha = (alpha * 0.92f).coerceIn(0f, 1f))
+                        val trackPath = Path().apply {
+                            moveTo(center.x, center.y)
+                            val steps = 14
+                            val maxDist = baseRadius * (0.65f + 1.35f * shock)
+                            val perTrackBias = if (tIndex % 2 == 0) 1f else 0.72f
+                            for (s in 1..steps) {
+                                val u = s.toFloat() / steps.toFloat()
+                                val dist = maxDist * u
+                                val theta = baseAngle + curveSign * curlStrength * perTrackBias * (u * u) * 1.45f
+                                lineTo(
+                                    center.x + dist * cos(theta.toDouble()).toFloat(),
+                                    center.y + dist * sin(theta.toDouble()).toFloat()
+                                )
+                            }
+                        }
+                        drawPath(
+                            path = trackPath,
+                            color = trackColor,
+                            style = Stroke(width = 2.4f * (1f - shock * 0.45f))
+                        )
+                        val tipTheta = baseAngle + curveSign * curlStrength * (if (tIndex % 2 == 0) 1f else 0.72f) * 1.45f
+                        val tipDist = baseRadius * (0.65f + 1.35f * shock)
+                        drawCircle(
+                            color = StarlightWhite.copy(alpha = alpha * 0.85f),
+                            radius = 3.2f * (1f - shock * 0.5f),
+                            center = Offset(
+                                center.x + tipDist * cos(tipTheta.toDouble()).toFloat(),
+                                center.y + tipDist * sin(tipTheta.toDouble()).toFloat()
+                            )
                         )
                     }
                 }

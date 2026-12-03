@@ -3,11 +3,13 @@ package com.example.data
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.example.model.DetectorTelemetry
 import com.example.model.DiscoveredElement
 import com.example.model.DynamicAchievement
 import com.example.model.ForgeChamber
 import com.example.model.ForgeCondition
 import com.example.model.ForgeIds
+import com.example.model.ForgeRoom
 import com.example.model.ForgeWorlds
 import com.example.model.ReactionDirection
 import com.example.model.ScaleTier
@@ -30,54 +32,62 @@ object OfflineReactionEngine {
         reactants: List<DiscoveredElement>,
         condition: ForgeCondition,
         chamber: ForgeChamber = ForgeChamber.MATTER,
-        activeWorld: WorldProfile = ForgeWorlds.DEFAULT_WORLD
+        activeWorld: WorldProfile = ForgeWorlds.DEFAULT_WORLD,
+        room: ForgeRoom = ForgeRoom.MAIN
     ): SynthesisDraft {
         val slugs = reactants.map { ForgeIds.slugify(it.slug.ifBlank { it.name }) }.sorted()
         val key = slugs.joinToString("+")
 
-        val exact = matchKnownOfflineReaction(key, slugs, condition, chamber, activeWorld)
-        if (exact != null) return exact
+        val rawDraft = matchKnownOfflineReaction(key, slugs, condition, chamber, activeWorld, room)
+            ?: reactants.firstOrNull { it.tags.contains("relic") || it.tags.contains("upgrade") }?.let { relicReactant ->
+                val baseReactant = reactants.firstOrNull { it.slug != relicReactant.slug } ?: reactants.first()
+                synthesizeRelicUpgrade(baseReactant, relicReactant)
+            }
+            ?: run {
+                val isDecay = condition == ForgeCondition.QUANTUM_CHAOS ||
+                    chamber == ForgeChamber.PARADOX ||
+                    slugs.contains("void") ||
+                    slugs.any { it.contains("oganesson") || it.contains("uranium") || it.contains("plutonium") }
 
-        val relicReactant = reactants.firstOrNull { it.tags.contains("relic") || it.tags.contains("upgrade") }
-        val baseReactant = reactants.firstOrNull { it.slug != relicReactant?.slug } ?: reactants.first()
-        if (relicReactant != null) {
-            return synthesizeRelicUpgrade(baseReactant, relicReactant)
-        }
+                if (isDecay && (chamber == ForgeChamber.MATTER || chamber == ForgeChamber.PARADOX)) {
+                    val lead = SynthesizedItemDraft(
+                        slug = "lead",
+                        name = "Lead",
+                        symbolOrFormula = "Pb (82)",
+                        emoji = "🪨",
+                        scaleTier = ScaleTier.ATOM,
+                        lore = "Dense stable metal reached after unstable heavy nuclei cascade down through rapid radioactive decay.",
+                        tags = listOf("offline", "decay", "stable")
+                    )
+                    val helium = SynthesizedItemDraft(
+                        slug = "helium_4",
+                        name = "Helium-4",
+                        symbolOrFormula = "⁴He",
+                        emoji = "🎈",
+                        scaleTier = ScaleTier.ATOM,
+                        lore = "Alpha particle emitted during heavy nuclear decay.",
+                        tags = listOf("alpha", "noble")
+                    )
+                    SynthesisDraft(
+                        primary = lead,
+                        byproducts = listOf(helium),
+                        chainSteps = listOf(reactants.first().name, "Radium-226", "Lead (82)"),
+                        reactionDirection = ReactionDirection.DECAY,
+                        reactionExplanation = "Unstable energy triggers a rapid decay cascade down to stable Lead (Pb, 82), venting Helium-4."
+                    )
+                } else {
+                    chamberFallback(reactants, condition, chamber, activeWorld)
+                }
+            }
 
-        val isDecay = condition == ForgeCondition.QUANTUM_CHAOS ||
-            chamber == ForgeChamber.PARADOX ||
-            slugs.contains("void") ||
-            slugs.any { it.contains("oganesson") || it.contains("uranium") || it.contains("plutonium") }
-
-        if (isDecay && (chamber == ForgeChamber.MATTER || chamber == ForgeChamber.PARADOX)) {
-            val lead = SynthesizedItemDraft(
-                slug = "lead",
-                name = "Lead",
-                symbolOrFormula = "Pb (82)",
-                emoji = "🪨",
-                scaleTier = ScaleTier.ATOM,
-                lore = "Dense stable metal reached after unstable heavy nuclei cascade down through rapid radioactive decay.",
-                tags = listOf("offline", "decay", "stable")
+        return rawDraft.copy(
+            detectorTelemetry = DetectorTelemetry.deterministicFor(
+                slug = rawDraft.primary.slug,
+                direction = rawDraft.reactionDirection,
+                condition = condition,
+                reactantCount = reactants.size
             )
-            val helium = SynthesizedItemDraft(
-                slug = "helium_4",
-                name = "Helium-4",
-                symbolOrFormula = "⁴He",
-                emoji = "🎈",
-                scaleTier = ScaleTier.ATOM,
-                lore = "Alpha particle emitted during heavy nuclear decay.",
-                tags = listOf("alpha", "noble")
-            )
-            return SynthesisDraft(
-                primary = lead,
-                byproducts = listOf(helium),
-                chainSteps = listOf(reactants.first().name, "Radium-226", "Lead (82)"),
-                reactionDirection = ReactionDirection.DECAY,
-                reactionExplanation = "Unstable energy triggers a rapid decay cascade down to stable Lead (Pb, 82), venting Helium-4."
-            )
-        }
-
-        return chamberFallback(reactants, condition, chamber, activeWorld)
+        )
     }
 
     fun synthesizeOfflineDynamicAchievement(
@@ -435,7 +445,8 @@ object OfflineReactionEngine {
         slugs: List<String>,
         condition: ForgeCondition,
         chamber: ForgeChamber,
-        activeWorld: WorldProfile
+        activeWorld: WorldProfile,
+        room: ForgeRoom = ForgeRoom.MAIN
     ): SynthesisDraft? {
         return when {
             sortedKey == "human+oxygen" || (sortedKey == "breath+void" && chamber == ForgeChamber.CONSCIOUSNESS) -> {
@@ -925,6 +936,98 @@ object OfflineReactionEngine {
                     reactionExplanation = lore
                 )
             }
+
+            // --- Actions, Limbs & Sentient Comedy Chains ---
+            sortedKey == "hands+human" || (slugs.contains("hands") && (slugs.contains("human") || slugs.contains("bipedal_fish") || slugs.contains("alien"))) -> SynthesisDraft(
+                primary = SynthesizedItemDraft(
+                    slug = "waving",
+                    name = "Waving",
+                    symbolOrFormula = "👋",
+                    emoji = "👋",
+                    scaleTier = ScaleTier.CONSCIOUSNESS,
+                    lore = "Universal friendly limb oscillation signaling either 'hello' or 'I definitely meant to press that button'.",
+                    tags = listOf("action", "gesture", "concept"),
+                    isRealWorldConcept = true
+                ),
+                byproducts = emptyList(),
+                chainSteps = listOf("Hands", "Sentient Intent", "Waving"),
+                reactionDirection = ReactionDirection.EMERGE,
+                reactionExplanation = "Pairing Hands with a sentient being produces unmistakable friendly Waving."
+            )
+
+            sortedKey == "caveman_grunts+mouth" -> SynthesisDraft(
+                primary = SynthesizedItemDraft(
+                    slug = "yelling",
+                    name = "Yelling",
+                    symbolOrFormula = "dB+",
+                    emoji = "📢",
+                    scaleTier = ScaleTier.CONSCIOUSNESS,
+                    lore = "High-decibel vocal projection invented the exact afternoon someone dropped a basalt hammer on their toe.",
+                    tags = listOf("action", "vocal", "concept"),
+                    isRealWorldConcept = true
+                ),
+                byproducts = listOf(
+                    SynthesizedItemDraft("echo", "Echo", "(( ))", "🔊", ScaleTier.MATERIAL, "Reflected acoustic wave.", listOf("sound"))
+                ),
+                chainSteps = listOf("Caveman Grunts", "Resonant Mouth", "Yelling"),
+                reactionDirection = ReactionDirection.ASCEND,
+                reactionExplanation = "Funneling Caveman Grunts through a Mouth amplifies into resounding Yelling."
+            )
+
+            sortedKey == "feet+fish+shoes" -> SynthesisDraft(
+                primary = SynthesizedItemDraft(
+                    slug = "bipedal_fish",
+                    name = "Bipedal Fish",
+                    symbolOrFormula = "🐟👟",
+                    emoji = "🐟",
+                    scaleTier = ScaleTier.LIFE_TECH,
+                    lore = "Upright fish with a shockingly confident spine and sneakers—still legally required to swim every ten minutes because gills.",
+                    tags = listOf("mythical", "being", "bio", "limb", "humor"),
+                    isRealWorldConcept = false
+                ),
+                byproducts = listOf(
+                    SynthesizedItemDraft("wet_sneakers", "Wet Sneakers", "👟💧", "👟", ScaleTier.MATERIAL, "Squelching footwear of questionable utility.", listOf("mythical"), isRealWorldConcept = false)
+                ),
+                chainSteps = listOf("Fish + Feet", "Straight Spine", "Add Shoes -> Bipedal Fish"),
+                reactionDirection = ReactionDirection.EMERGE,
+                reactionExplanation = "Giving a Fish both Feet and Shoes grants it an upright spine and impeccable footwear, though gills still mandate swim breaks."
+            )
+
+            sortedKey == "eggs+flour+oven+sugar+water" -> SynthesisDraft(
+                primary = SynthesizedItemDraft(
+                    slug = "cake",
+                    name = "Cake",
+                    symbolOrFormula = "🎂",
+                    emoji = "🎂",
+                    scaleTier = ScaleTier.CIVILIZATION,
+                    lore = "Celebratory five-reactant baked confection uniting chemistry, agriculture, and thermodynamics.",
+                    tags = listOf("food", "culinary", "celebration"),
+                    isRealWorldConcept = true
+                ),
+                byproducts = listOf(
+                    SynthesizedItemDraft("aroma", "Sweet Aroma", "♨️", "🧁", ScaleTier.MOLECULE, "Maillard caramel scent.", listOf("scent"))
+                ),
+                chainSteps = listOf("Batter (Flour+Eggs+Sugar+Water)", "Maillard Heat in Oven", "Cake"),
+                reactionDirection = ReactionDirection.ASCEND,
+                reactionExplanation = "Five pantry and thermal inputs bake cleanly into a celebratory Cake."
+            )
+
+            room == ForgeRoom.CONCEPTS && sortedKey.contains("caveman_grunts") -> SynthesisDraft(
+                primary = SynthesizedItemDraft(
+                    slug = "first_joke",
+                    name = "First Joke",
+                    symbolOrFormula = "ha²",
+                    emoji = "🤣",
+                    scaleTier = ScaleTier.CONSCIOUSNESS,
+                    lore = "The universe's earliest punchline—still only 42% clear without the accompanying eyebrow raise.",
+                    tags = listOf("concept", "humor", "language"),
+                    isRealWorldConcept = true
+                ),
+                byproducts = emptyList(),
+                chainSteps = listOf("Caveman Grunts", "Absurd Timing", "First Joke"),
+                reactionDirection = ReactionDirection.EMERGE,
+                reactionExplanation = "Caveman Grunts collided in the Concepts Room crystallize into humanity's First Joke."
+            )
 
             else -> null
         }

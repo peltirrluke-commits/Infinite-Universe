@@ -8,6 +8,8 @@ import com.example.ui.theme.MoltenGold
 import com.example.ui.theme.PlasmaRose
 import com.example.ui.theme.ScalePlanetColor
 import kotlin.math.ln
+import kotlin.math.log2
+import kotlin.math.pow
 
 data class HistoricalWallMark(
     val id: String,
@@ -82,7 +84,112 @@ data class WildTerritoryTelemetry(
     val auraShiftAccent: Color
 )
 
+data class ImprobabilityMetrics(
+    val basePercent: Float,
+    val spikePercent: Float,
+    val totalPercent: Float,
+    val overflowExponent: Int,
+    val ratioLabel: String,
+    val isOverflowing: Boolean,
+    val crossDomainCount: Int
+)
+
 object EvolutionMetrics {
+
+    fun evaluateImprobability(
+        elements: List<EnrichedElement>,
+        progression: ProgressionSnapshot,
+        dockedReactants: List<DiscoveredElement>,
+        condition: ForgeCondition,
+        chamber: ForgeChamber,
+        room: ForgeRoom,
+        paradoxCount: Int,
+        uniqueCount: Int,
+        coinedCount: Int,
+        spikePercent: Float = 0f
+    ): ImprobabilityMetrics {
+        val nonStarters = elements.filterNot { it.element.starter }
+        val dockedScales = dockedReactants.map { ScaleTier.fromId(it.scaleTier) }.distinct().size
+        val slotStress = (dockedReactants.size - 1).coerceAtLeast(0) * 4.5f +
+            (dockedScales - 1).coerceAtLeast(0) * 6.5f
+
+        val tagCounts = mutableMapOf<String, Int>()
+        nonStarters.forEach { el ->
+            el.element.tags.forEach { tag ->
+                val clean = tag.trim().lowercase()
+                if (clean.isNotBlank() && !clean.startsWith("world:")) {
+                    tagCounts[clean] = (tagCounts[clean] ?: 0) + 1
+                }
+            }
+        }
+        val totalTags = tagCounts.values.sum().coerceAtLeast(1)
+        val entropyBits = if (tagCounts.isEmpty()) 0.0 else {
+            tagCounts.values.sumOf { count ->
+                val p = count.toDouble() / totalTags.toDouble()
+                if (p > 0.0) -p * log2(p) else 0.0
+            }
+        }
+        val normalizedEntropy = (entropyBits / 5.5).toFloat().coerceIn(0f, 1f)
+
+        val coinedRatio = if (nonStarters.isEmpty()) 0f else (coinedCount.toFloat() / nonStarters.size.coerceAtLeast(1))
+        val chamberBoost = when (chamber) {
+            ForgeChamber.PARADOX -> 15f
+            ForgeChamber.CONSCIOUSNESS -> 7f
+            ForgeChamber.COSMOS -> 5f
+            ForgeChamber.MOVEMENT -> 4f
+            else -> 0f
+        }
+        val roomBoost = when (room) {
+            ForgeRoom.CONCEPTS -> 6f
+            ForgeRoom.CIVILIZATION -> 4f
+            ForgeRoom.SOLAR_SYSTEM -> 3f
+            ForgeRoom.MAIN -> 0f
+        }
+        val conditionBoost = when (condition) {
+            ForgeCondition.QUANTUM_CHAOS -> 16f
+            ForgeCondition.STELLAR_HEAT -> 7f
+            ForgeCondition.HIGH_PRESSURE -> 5f
+            ForgeCondition.CRYO -> 4f
+            ForgeCondition.AMBIENT -> 0f
+        }
+        val epochBase = (progression.currentEpoch.level - 1) * 4.5f
+        val paradoxContribution = (paradoxCount * 2.4f).coerceAtMost(16f)
+        val coinedContribution = (coinedRatio * 14f).coerceAtMost(12f)
+
+        val basePercent = (
+            2.5f +
+                epochBase +
+                slotStress +
+                chamberBoost +
+                roomBoost +
+                conditionBoost +
+                normalizedEntropy * 11f +
+                paradoxContribution +
+                coinedContribution
+            ).coerceIn(1.5f, 95.0f)
+
+        val cleanSpike = spikePercent.coerceIn(0f, 35f)
+        val totalPercent = (basePercent + cleanSpike).coerceIn(1.5f, 99.9f)
+
+        val overflowExponent = (
+            1 +
+                (totalPercent * 1.65f).toInt() +
+                (nonStarters.size / 18) +
+                (paradoxCount * 6) +
+                (uniqueCount * 9)
+            ).coerceAtLeast(1)
+
+        val overflowTag = if (overflowExponent >= 64 || totalPercent >= 50f) " (Drive)" else ""
+        return ImprobabilityMetrics(
+            basePercent = basePercent,
+            spikePercent = cleanSpike,
+            totalPercent = totalPercent,
+            overflowExponent = overflowExponent,
+            ratioLabel = "2^$overflowExponent : 1$overflowTag",
+            isOverflowing = overflowExponent >= 64 || totalPercent >= 50f,
+            crossDomainCount = dockedScales
+        )
+    }
 
     fun evaluateWildTerritory(
         progression: ProgressionSnapshot,
@@ -291,6 +398,29 @@ object EvolutionMetrics {
         return (base + movementBonus + upgradeBonus + techBonus + rarityBoost).coerceIn(0.04f, 3.0f)
     }
 
+    private fun itemMasteryScore(item: EnrichedElement): Float {
+        val base = when (item.scale) {
+            ScaleTier.SUBATOMIC -> 0.10f
+            ScaleTier.ATOM -> 0.14f
+            ScaleTier.MOLECULE -> 0.20f
+            ScaleTier.MATERIAL -> 0.26f
+            ScaleTier.PLANET -> 0.48f
+            ScaleTier.LIFE_TECH -> 0.42f
+            ScaleTier.CONSCIOUSNESS -> 0.50f
+            ScaleTier.CIVILIZATION -> 0.58f
+            ScaleTier.COSMIC -> 0.72f
+        }
+        val rarityBonus = when (item.rarity) {
+            RarityTier.COMMON -> 0.00f
+            RarityTier.UNCOMMON -> 0.08f
+            RarityTier.RARE -> 0.15f
+            RarityTier.MYTHIC -> 0.22f
+            RarityTier.UNIQUE -> 0.28f
+        }
+        val relicBonus = if (item.element.tags.any { it == "upgrade" || it == "relic" }) 0.10f else 0f
+        return (base + rarityBonus + relicBonus).coerceIn(0f, 1.0f)
+    }
+
     fun evaluateEvolution(
         elements: List<EnrichedElement>,
         recipes: List<CraftRecipe>,
@@ -301,29 +431,37 @@ object EvolutionMetrics {
         val chaptersOpen = elements.map { it.scale }.distinct().size
         val complexityPoints = elements.sumOf { itemComplexityPoints(it) } + recipes.size * 10
 
-        val rawGrowth = ln(1.0 + complexityPoints / 220.0).toFloat() * 0.34f
-        val deepLibraryBoost = if (complexityPoints > 1200) {
-            (ln(1.0 + (complexityPoints - 1200) / 1100.0) * 0.31).toFloat()
-        } else {
-            0f
-        }
-        val chapterBoost = chaptersOpen * 0.025f
-        val planetAnchor = if (progression.forgedPlanetCount >= 1) 0.06f else 0f
-        val biosphereAnchor = if (progression.hasPlant && progression.hasAnimal) 0.06f else 0f
-        val civAnchor = if (progression.planetaryCivReady) 0.14f else 0f
-        val cosmicAnchor = if (progression.planetaryCivReady && elements.any { it.scale == ScaleTier.COSMIC && !it.element.starter }) 0.18f else 0f
-
-        val uncappedKardashev = if (nonStarters.isEmpty() && recipes.isEmpty()) {
-            0.04f
-        } else {
-            (0.04f + rawGrowth + deepLibraryBoost + chapterBoost + planetAnchor + biosphereAnchor + civAnchor + cosmicAnchor)
-                .coerceIn(0.04f, 3.0f)
-        }
-
         val aggregateKardashev = if (!progression.planetaryCivReady) {
-            uncappedKardashev.coerceAtMost(0.94f)
+            val rawGrowth = ln(1.0 + complexityPoints / 220.0).toFloat() * 0.34f
+            val chapterBoost = chaptersOpen * 0.025f
+            val planetAnchor = if (progression.forgedPlanetCount >= 1) 0.06f else 0f
+            val biosphereAnchor = if (progression.hasPlant && progression.hasAnimal) 0.06f else 0f
+            val uncappedPreCiv = if (nonStarters.isEmpty() && recipes.isEmpty()) {
+                0.04f
+            } else {
+                (0.04f + rawGrowth + chapterBoost + planetAnchor + biosphereAnchor).coerceIn(0.04f, 0.94f)
+            }
+            uncappedPreCiv
         } else {
-            maxOf(1.00f, uncappedKardashev).coerceAtMost(3.0f)
+            // Calibrated Two-Term Curve:
+            // Epoch V (16 items) starts at Type 1.00; ~1,000 items scales to Type 2.00; ~4,000 items scales to Type 3.00.
+            val excessOverEpochV = (nonStarters.size - 16).coerceAtLeast(0).toDouble()
+            val breadthFactor = (excessOverEpochV / 984.0).pow(0.495).toFloat() // 0 at 16, 1.0 at 1,000, ~2.0 at 4,000
+            val breadthTerm = breadthFactor * 0.91f
+
+            // Zero-padded Top-25 Quality Mean + Cosmic/Galactic Density (prevents 1 lucky item from spiking)
+            val top25Sum = nonStarters
+                .map { itemMasteryScore(it) }
+                .sortedDescending()
+                .take(25)
+                .sum()
+            val top25ZeroPaddedMean = (top25Sum / 25f).coerceIn(0f, 1f)
+            val cosmicHighDensity = (nonStarters.count {
+                it.scale == ScaleTier.COSMIC || it.scale == ScaleTier.CIVILIZATION
+            } / 120f).coerceIn(0f, 1f)
+            val qualityTerm = (top25ZeroPaddedMean * 0.12f) + (cosmicHighDensity * 0.06f)
+
+            (1.00f + breadthTerm + qualityTerm).coerceIn(1.00f, 3.00f)
         }
 
         val targetItem = highlightedElement ?: nonStarters.lastOrNull() ?: elements.lastOrNull()

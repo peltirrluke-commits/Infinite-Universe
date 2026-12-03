@@ -77,6 +77,7 @@ import com.example.data.LocalSandboxForgeRepository
 import com.example.data.OfflineReactionEngine
 import com.example.data.ledger.AetherLedgerDatabase
 import com.example.data.ledger.LedgerRepository
+import com.example.firebase.isUnattestedSandboxBuild
 import com.example.model.BureauDossierEvaluator
 import com.example.model.CosmicProgressionEvaluator
 import com.example.model.CrucibleVisualAura
@@ -132,7 +133,7 @@ fun ForgeRootScreen(
                     ForgeRepository(db, Firebase.auth)
                 }
                 val ledgerDb = AetherLedgerDatabase.getInstance(app)
-                val ledgerRepo = LedgerRepository(ledgerDb.ledgerDao())
+                val ledgerRepo = LedgerRepository(ledgerDb.ledgerDao(), ledgerDb)
                 ForgeViewModel(
                     forgeRepository = dataSource,
                     aiRepository = AiSynthesisRepository(),
@@ -153,6 +154,10 @@ fun ForgeRootScreen(
     val ledgerEvents by viewModel.ledgerEvents.collectAsStateWithLifecycle()
     val ledgerArchivedHistory by viewModel.ledgerArchivedHistory.collectAsStateWithLifecycle()
     var activeTab by rememberSaveable(currentUserId) { mutableStateOf(ForgeDestination.FORGE) }
+
+    val isUnattestedSandbox = remember(context, isSandbox) {
+        isSandbox || isUnattestedSandboxBuild(context)
+    }
 
     if (activeTab == ForgeDestination.CODEX) {
         BackHandler {
@@ -348,6 +353,8 @@ fun ForgeRootScreen(
                                     elements = state.elements,
                                     recipes = state.recipes,
                                     interactive = interactive,
+                                    isUnattestedSandbox = isUnattestedSandbox,
+                                    onSelectRoom = viewModel::selectRoom,
                                     onSelectChamber = viewModel::selectChamber,
                                     onSelectActiveWorld = viewModel::selectActiveWorld,
                                     onActivatePlanetAndSwitchToCiv = viewModel::activatePlanetAndSwitchToCiv,
@@ -397,6 +404,7 @@ fun ForgeRootScreen(
                                     onOpenWorkbenchWithElement = { el -> viewModel.openWorkbench(baseElement = el) },
                                     onToggleTimelineMode = viewModel::setCodexTimelineMode,
                                     onLoadRecipeIntoCrucible = viewModel::loadRecipeIntoCrucible,
+                                    onOpenCoinDialog = viewModel::openCoinDialog,
                                     modifier = Modifier
                                         .weight(0.85f)
                                         .fillMaxHeight()
@@ -409,6 +417,8 @@ fun ForgeRootScreen(
                                             elements = state.elements,
                                             recipes = state.recipes,
                                             interactive = interactive,
+                                            isUnattestedSandbox = isUnattestedSandbox,
+                                            onSelectRoom = viewModel::selectRoom,
                                             onSelectChamber = viewModel::selectChamber,
                                             onSelectActiveWorld = viewModel::selectActiveWorld,
                                             onActivatePlanetAndSwitchToCiv = viewModel::activatePlanetAndSwitchToCiv,
@@ -473,6 +483,7 @@ fun ForgeRootScreen(
                                                 viewModel.loadRecipeIntoCrucible(recipe)
                                                 activeTab = ForgeDestination.FORGE
                                             },
+                                            onOpenCoinDialog = viewModel::openCoinDialog,
                                             modifier = Modifier.fillMaxSize()
                                         )
                                     }
@@ -776,22 +787,14 @@ private fun CoinElementDialog(
         textContentColor = StarlightWhite,
         title = {
             Text(
-                text = if (target.rarity == RarityTier.UNIQUE) {
-                    "Coin Your Unique Discovery"
-                } else {
-                    "Name This Discovery"
-                },
+                text = "Coin Mythical Concept",
                 style = MaterialTheme.typography.titleLarge
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = if (target.rarity == RarityTier.UNIQUE) {
-                        "You are the first explorer globally to forge ${target.element.emoji} ${target.element.name}. Give it your own official name!"
-                    } else {
-                        "Personalize ${target.element.emoji} ${target.element.name} in your universe archive so Nova and future reactions build on it."
-                    },
+                    text = "You forged a brand-new uncharted phenomenon (${target.element.emoji} ${target.element.name})! Give it an official coined name in your cosmic Codex.",
                     style = MaterialTheme.typography.bodySmall,
                     color = NebulaMuted
                 )

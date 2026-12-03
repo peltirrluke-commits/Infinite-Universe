@@ -96,22 +96,15 @@ fun CompanionSheet(
     var isListening by remember { mutableStateOf(false) }
     var voiceStatusHint by remember { mutableStateOf<String?>(null) }
 
-    val speechRecognizer = remember(context) {
-        runCatching {
-            if (SpeechRecognizer.isRecognitionAvailable(context)) {
-                SpeechRecognizer.createSpeechRecognizer(context)
-            } else {
-                null
-            }
-        }.getOrNull()
-    }
+    var speechRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
 
-    DisposableEffect(speechRecognizer) {
+    DisposableEffect(Unit) {
         onDispose {
             runCatching {
                 speechRecognizer?.cancel()
                 speechRecognizer?.destroy()
             }
+            speechRecognizer = null
         }
     }
 
@@ -129,12 +122,36 @@ fun CompanionSheet(
         }
     }
 
+    fun launchSystemSpeechIntent() {
+        runCatching {
+            val fallbackIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                )
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "Ask Nova about combinations...")
+            }
+            isListening = true
+            intentSpeechLauncher.launch(fallbackIntent)
+        }.onFailure {
+            isListening = false
+            voiceStatusHint = "Speech recognition service is unavailable on this device."
+        }
+    }
+
     fun startVoiceRecognition() {
         voiceStatusHint = null
-        val recognizer = speechRecognizer
-        if (recognizer != null) {
-            runCatching {
-                recognizer.setRecognitionListener(
+        val activeRecognizer = speechRecognizer ?: runCatching {
+            if (SpeechRecognizer.isRecognitionAvailable(context)) {
+                SpeechRecognizer.createSpeechRecognizer(context).also { speechRecognizer = it }
+            } else {
+                null
+            }
+        }.getOrNull()
+
+        if (activeRecognizer != null) {
+            val started = runCatching {
+                activeRecognizer.setRecognitionListener(
                     object : RecognitionListener {
                         override fun onReadyForSpeech(params: Bundle?) {
                             isListening = true
@@ -150,7 +167,12 @@ fun CompanionSheet(
 
                         override fun onError(error: Int) {
                             isListening = false
-                            voiceStatusHint = "Voice capture ended ($error). Try tapping the mic again or typing."
+                            if (error == SpeechRecognizer.ERROR_CLIENT || error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                                voiceStatusHint = "Switching to system voice capture..."
+                                launchSystemSpeechIntent()
+                            } else {
+                                voiceStatusHint = "Voice capture ended ($error). Try tapping the mic again or typing."
+                            }
                         }
 
                         override fun onResults(results: Bundle?) {
@@ -189,26 +211,13 @@ fun CompanionSheet(
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 }
                 isListening = true
-                recognizer.startListening(listenIntent)
-                return
-            }
+                activeRecognizer.startListening(listenIntent)
+                true
+            }.getOrDefault(false)
+            if (started) return
         }
 
-        // Fallback to system Speech Recognizer Intent activity if available
-        runCatching {
-            val fallbackIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(
-                    RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-                )
-                putExtra(RecognizerIntent.EXTRA_PROMPT, "Ask Nova about combinations...")
-            }
-            isListening = true
-            intentSpeechLauncher.launch(fallbackIntent)
-        }.onFailure {
-            isListening = false
-            voiceStatusHint = "Speech recognition service is unavailable on this device."
-        }
+        launchSystemSpeechIntent()
     }
 
     val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
@@ -563,12 +572,31 @@ fun CompanionSheet(
                                     color = NebulaMuted
                                 )
                             }
+                            if (suggestion.missingReactants.isNotEmpty()) {
+                                Surface(
+                                    color = PlasmaRose.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, PlasmaRose.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "Needs first: ${suggestion.missingReactants.joinToString(", ")}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = PlasmaRose,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                            val canLoad = suggestion.missingReactants.isEmpty()
                             Button(
                                 onClick = { onLoadSuggestion(suggestion) },
+                                enabled = canLoad,
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MoltenGold,
-                                    contentColor = VoidObsidian
+                                    contentColor = VoidObsidian,
+                                    disabledContainerColor = CosmicSurface,
+                                    disabledContentColor = NebulaMuted
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -582,7 +610,7 @@ fun CompanionSheet(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "Load into Crucible",
+                                    text = if (canLoad) "Load into Crucible" else "Craft Missing Items First",
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold
                                 )

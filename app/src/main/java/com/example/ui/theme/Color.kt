@@ -28,6 +28,8 @@ val RarityUncommonColor = Color(0xFF34D399)
 val RarityRareColor = Color(0xFF38BDF8)
 val RarityMythicColor = Color(0xFFE879F9)
 val RarityUniqueColor = Color(0xFFFBBF24)
+val FirstDiscoveryGold = Color(0xFFFFD54F)
+val MythicalPurple = Color(0xFFC084FC)
 
 // Scientific Scale Colors
 val ScaleSubatomicColor = Color(0xFF4CE8E0)

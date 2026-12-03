@@ -121,10 +121,31 @@ data class ProgressionSnapshot(
     val hasSubsistence: Boolean,
     val hasArchitecture: Boolean,
     val planetaryCivReady: Boolean,
+    val solarSystemUnlocked: Boolean = false,
+    val civilizationUnlocked: Boolean = false,
+    val conceptsUnlocked: Boolean = false,
+    val foundingSentientBeing: DiscoveredElement? = null,
+    val hasCavemanGrunts: Boolean = false,
+    val shouldAutoGrantCavemanGrunts: Boolean = false,
+    val solarSystemState: SolarSystemState = SolarSystemEvaluator.evaluate(emptyList()),
     val pillars: List<CivilizationPillar>,
     val nextEpochRequirements: List<EpochRequirement>,
     val nextStepPrompt: String
-)
+) {
+    fun unlockedRooms(): Set<ForgeRoom> = buildSet {
+        add(ForgeRoom.MAIN)
+        if (solarSystemUnlocked) add(ForgeRoom.SOLAR_SYSTEM)
+        if (civilizationUnlocked) add(ForgeRoom.CIVILIZATION)
+        if (conceptsUnlocked) add(ForgeRoom.CONCEPTS)
+    }
+
+    fun isRoomUnlocked(room: ForgeRoom): Boolean = when (room) {
+        ForgeRoom.MAIN -> true
+        ForgeRoom.SOLAR_SYSTEM -> solarSystemUnlocked
+        ForgeRoom.CIVILIZATION -> civilizationUnlocked
+        ForgeRoom.CONCEPTS -> conceptsUnlocked
+    }
+}
 
 object CosmicProgressionEvaluator {
 
@@ -137,9 +158,18 @@ object CosmicProgressionEvaluator {
         "bird", "beast", "creature", "wolf", "deer", "horse", "whale", "insect",
         "tetrapod", "trilobite"
     )
-    private val humanKeywords = listOf(
-        "human", "homo_sapiens", "mankind", "person", "humankind", "settler",
-        "explorer", "villager", "farmer", "hunter", "citizen"
+    private val sentientKeywords = listOf(
+        "human", "humanoid", "sentient", "sapient", "homo_sapiens", "mankind",
+        "person", "humankind", "settler", "explorer", "villager", "farmer",
+        "hunter", "citizen", "bipedal", "alien", "extraterrestrial", "android",
+        "cyborg", "synth", "robot_mind", "ai_being", "neanderthal", "hominid",
+        "mind", "telepath", "philosopher", "poet", "wizard"
+    )
+    private val conceptLanguageKeywords = listOf(
+        "grunt", "caveman_grunts", "language", "word", "words", "speech",
+        "concept", "feeling", "emotion", "thought", "idea", "philosophy",
+        "logic", "math", "mathematics", "joke", "humor", "yelling", "waving",
+        "communication", "breath", "consciousness", "mind", "gesture"
     )
     private val subsistenceKeywords = listOf(
         "hunting", "hunt", "farming", "farm", "agriculture", "harvest", "foraging",
@@ -186,12 +216,25 @@ object CosmicProgressionEvaluator {
         val forgedPlanets = elements.filter { it.scale == ScaleTier.PLANET }
         val forgedPlanetCount = forgedPlanets.size
         val hasPlanet = forgedPlanetCount >= 1
+        val solarSystemState = SolarSystemEvaluator.evaluate(elements)
 
         val hasPlant = nonStarters.any { matchesKeywords(it.element, plantKeywords) }
         val hasAnimal = nonStarters.any { matchesKeywords(it.element, animalKeywords) }
-        val hasHuman = nonStarters.any { matchesKeywords(it.element, humanKeywords) }
+        val foundingSentientBeing = nonStarters.firstOrNull {
+            matchesKeywords(it.element, sentientKeywords) ||
+                (it.scale == ScaleTier.CONSCIOUSNESS && it.element.tags.any { tag ->
+                    tag.contains("being", ignoreCase = true) || tag.contains("sentient", ignoreCase = true)
+                })
+        }?.element
+        val hasHuman = foundingSentientBeing != null
         val hasSubsistence = nonStarters.any { matchesKeywords(it.element, subsistenceKeywords) }
         val hasArchitecture = nonStarters.any { matchesKeywords(it.element, architectureKeywords) }
+        val hasConceptOrLanguage = nonStarters.any {
+            it.scale == ScaleTier.CONSCIOUSNESS || matchesKeywords(it.element, conceptLanguageKeywords)
+        }
+        val hasCavemanGrunts = elements.any {
+            it.element.slug == "caveman_grunts" || it.element.name.equals("Caveman Grunts", ignoreCase = true)
+        }
 
         // Balanced Dual-Gate Rules: Count Gate AND Rarity Quota Gate (+ Physical/Bio Pillars)
         val epoch2Ready = nonStarterCount >= 4 && uncommonPlusCount >= 1
@@ -208,6 +251,14 @@ object CosmicProgressionEvaluator {
             hasArchitecture &&
             nonStarterCount >= 16 &&
             (rarePlusCount >= 2 || mythicOrUniqueCount >= 1)
+
+        val solarSystemUnlocked = epoch2Ready || solarSystemState.hasStar || hasPlanet
+        val civilizationUnlocked = planetaryCivReady ||
+            (foundingSentientBeing != null && (hasPlanet || solarSystemState.biosphereIgnited))
+        val conceptsUnlocked = foundingSentientBeing != null ||
+            hasConceptOrLanguage ||
+            epoch3Ready
+        val shouldAutoGrantCavemanGrunts = conceptsUnlocked && !hasCavemanGrunts
 
         val currentEpoch = when {
             planetaryCivReady -> CosmicEpoch.PLANETARY_CIVILIZATION
@@ -389,10 +440,27 @@ object CosmicProgressionEvaluator {
             hasSubsistence = hasSubsistence,
             hasArchitecture = hasArchitecture,
             planetaryCivReady = planetaryCivReady,
+            solarSystemUnlocked = solarSystemUnlocked,
+            civilizationUnlocked = civilizationUnlocked,
+            conceptsUnlocked = conceptsUnlocked,
+            foundingSentientBeing = foundingSentientBeing,
+            hasCavemanGrunts = hasCavemanGrunts,
+            shouldAutoGrantCavemanGrunts = shouldAutoGrantCavemanGrunts,
+            solarSystemState = solarSystemState,
             pillars = pillars,
             nextEpochRequirements = nextRequirements,
             nextStepPrompt = nextStepPrompt
         )
+    }
+
+    fun roomLockedReason(room: ForgeRoom, snapshot: ProgressionSnapshot): String = when (room) {
+        ForgeRoom.MAIN -> "Always open"
+        ForgeRoom.SOLAR_SYSTEM ->
+            "Solar System Room opens at Epoch II or when you forge your first Star or Planet."
+        ForgeRoom.CIVILIZATION ->
+            "Civilization Room opens when a Sentient Being (Human, Bipedal Fish, Alien, etc.) inhabits a Planet or you reach Epoch V."
+        ForgeRoom.CONCEPTS ->
+            "Words & Concepts opens at Epoch III or when you discover a Sentient Being, Mind, Breath, or Language concept."
     }
 
     fun chamberLockedReason(chamber: ForgeChamber, snapshot: ProgressionSnapshot): String {
@@ -410,4 +478,19 @@ object CosmicProgressionEvaluator {
         val needed = CosmicEpoch.minimumEpochForSlots(slotCount)
         return "$slotCount-Reactant Crucible unlocks at ${needed.shortLabel} (${needed.title}). ${snapshot.nextStepPrompt}"
     }
+
+    fun cavemanGruntsSeedElement(): DiscoveredElement = DiscoveredElement(
+        slug = "caveman_grunts",
+        name = "Caveman Grunts",
+        symbolOrFormula = "Ugh-01",
+        emoji = "🗣️",
+        scaleTier = ScaleTier.CONSCIOUSNESS.id,
+        lore = "Proto-linguistic vocalizations ready to evolve into yelling, speech, jokes, and philosophies.",
+        tags = listOf("language", "concept", "vocal", "action"),
+        recipeFormula = "Auto-seeded when Words & Concepts unlocked",
+        reactionDirection = ReactionDirection.EMERGE.id,
+        starter = false,
+        coinedByPlayer = false,
+        isRealWorldConcept = true
+    )
 }

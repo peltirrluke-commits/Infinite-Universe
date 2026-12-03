@@ -227,6 +227,203 @@ enum class ForgeChamber(
     }
 }
 
+enum class ForgeRoom(
+    val id: String,
+    val label: String,
+    val shortLabel: String,
+    val emoji: String,
+    val subtitle: String,
+    val defaultChamber: ForgeChamber,
+    val accent: Color
+) {
+    MAIN(
+        id = "main",
+        label = "Main Room",
+        shortLabel = "Main",
+        emoji = "⚛️",
+        subtitle = "Open infinite crucible — combine anything across your Masterlist",
+        defaultChamber = ForgeChamber.MATTER,
+        accent = IonCyan
+    ),
+    SOLAR_SYSTEM(
+        id = "solar_system",
+        label = "Solar System",
+        shortLabel = "Solar",
+        emoji = "☀️",
+        subtitle = "Auto-orbit stars & planets into Inner, Goldilocks & Cryo zones",
+        defaultChamber = ForgeChamber.COSMOS,
+        accent = ScalePlanetColor
+    ),
+    CIVILIZATION(
+        id = "civilization",
+        label = "Civilization",
+        shortLabel = "Civ",
+        emoji = "🏛️",
+        subtitle = "Seed society from scratch with your discovered Sentient Being",
+        defaultChamber = ForgeChamber.CIVILIZATION,
+        accent = ScaleCivilizationColor
+    ),
+    CONCEPTS(
+        id = "concepts",
+        label = "Words & Concepts",
+        shortLabel = "Concepts",
+        emoji = "💬",
+        subtitle = "Caveman Grunts, limbs, actions, philosophies, science & humor",
+        defaultChamber = ForgeChamber.CONSCIOUSNESS,
+        accent = ScaleConsciousnessColor
+    );
+
+    companion object {
+        fun fromId(raw: String?): ForgeRoom =
+            entries.firstOrNull { it.id == raw?.trim()?.lowercase() } ?: MAIN
+    }
+}
+
+enum class SolarOrbitBand(
+    val id: String,
+    val label: String,
+    val tempHint: String,
+    val accent: Color
+) {
+    INNER_TORRID("inner", "Inner Torrid", "Scorched core-ward orbit", PlasmaRose),
+    GOLDILOCKS("goldilocks", "Goldilocks Zone", "Habitable liquid-water band", EmeraldNebula),
+    OUTER_CRYO("outer", "Outer Cryo", "Deep icy & gas giant belt", ScaleAtomColor)
+}
+
+data class SolarSystemPlanetSlot(
+    val element: EnrichedElement,
+    val orbitBand: SolarOrbitBand
+)
+
+data class SolarSystemState(
+    val stars: List<EnrichedElement>,
+    val planets: List<SolarSystemPlanetSlot>,
+    val innerPlanets: List<SolarSystemPlanetSlot>,
+    val goldilocksPlanets: List<SolarSystemPlanetSlot>,
+    val outerPlanets: List<SolarSystemPlanetSlot>,
+    val biosphereIgnited: Boolean
+) {
+    val hasStar: Boolean get() = stars.isNotEmpty()
+}
+
+object SolarSystemEvaluator {
+    private val starKeywords = listOf("star", "sun", "sol", "dwarf", "giant_star", "pulsar", "binary_star")
+    private val torridKeywords = listOf("lava", "magma", "volcan", "inferno", "scorched", "mercury", "torrid", "solar", "plasma")
+    private val cryoKeywords = listOf("ice", "cryo", "frozen", "frost", "pluto", "neptune", "uranus", "comet", "gas_giant", "jupiter", "saturn", "methane")
+    private val goldilocksKeywords = listOf("earth", "terra", "ocean", "water", "gaia", "temperate", "biosphere", "habitable", "lush", "eden", "verdant", "goldilocks")
+
+    fun isStar(element: EnrichedElement): Boolean {
+        if (element.element.starter) return false
+        val s = element.element.slug.lowercase()
+        val n = element.element.name.lowercase()
+        val tags = element.element.tags.map { it.lowercase() }
+        return (element.scale == ScaleTier.COSMIC || tags.contains("star") || tags.contains("stellar")) &&
+            (starKeywords.any { s == it || n.contains(it) } || tags.contains("star"))
+    }
+
+    fun classifyOrbit(element: EnrichedElement): SolarOrbitBand {
+        val text = "${element.element.slug} ${element.element.name} ${element.element.lore} ${element.element.tags.joinToString(" ")}".lowercase()
+        return when {
+            goldilocksKeywords.any { text.contains(it) } -> SolarOrbitBand.GOLDILOCKS
+            torridKeywords.any { text.contains(it) } -> SolarOrbitBand.INNER_TORRID
+            cryoKeywords.any { text.contains(it) } -> SolarOrbitBand.OUTER_CRYO
+            else -> SolarOrbitBand.GOLDILOCKS
+        }
+    }
+
+    fun evaluate(elements: List<EnrichedElement>): SolarSystemState {
+        val stars = elements.filter { isStar(it) }
+        val planetSlots = elements
+            .filter { it.scale == ScaleTier.PLANET && !it.element.starter }
+            .map { SolarSystemPlanetSlot(element = it, orbitBand = classifyOrbit(it)) }
+        val inner = planetSlots.filter { it.orbitBand == SolarOrbitBand.INNER_TORRID }
+        val goldilocks = planetSlots.filter { it.orbitBand == SolarOrbitBand.GOLDILOCKS }
+        val outer = planetSlots.filter { it.orbitBand == SolarOrbitBand.OUTER_CRYO }
+        return SolarSystemState(
+            stars = stars,
+            planets = planetSlots,
+            innerPlanets = inner,
+            goldilocksPlanets = goldilocks,
+            outerPlanets = outer,
+            biosphereIgnited = stars.isNotEmpty() && goldilocks.isNotEmpty()
+        )
+    }
+}
+
+enum class DetectorCharge(val id: String, val symbol: String) {
+    POSITIVE("positive", "+1"),
+    NEUTRAL("neutral", "0"),
+    NEGATIVE("negative", "-1");
+
+    companion object {
+        fun fromId(raw: String?): DetectorCharge = when (raw?.trim()?.lowercase()) {
+            "positive", "+1", "+" -> POSITIVE
+            "negative", "-1", "-" -> NEGATIVE
+            else -> NEUTRAL
+        }
+    }
+}
+
+enum class DetectorMassClass(val id: String) {
+    LIGHT("light"),
+    MEDIUM("medium"),
+    HEAVY("heavy");
+
+    companion object {
+        fun fromId(raw: String?): DetectorMassClass = when (raw?.trim()?.lowercase()) {
+            "light", "low" -> LIGHT
+            "heavy", "high" -> HEAVY
+            else -> MEDIUM
+        }
+    }
+}
+
+data class DetectorTelemetry(
+    val charge: DetectorCharge = DetectorCharge.NEUTRAL,
+    val massClass: DetectorMassClass = DetectorMassClass.MEDIUM,
+    val showerIntensity: Float = 0.55f,
+    val primarySlugSeed: Int = 1
+) {
+    companion object {
+        fun deterministicFor(
+            slug: String,
+            direction: ReactionDirection,
+            condition: ForgeCondition,
+            reactantCount: Int
+        ): DetectorTelemetry {
+            val hash = slug.hashCode()
+            val charge = when {
+                condition == ForgeCondition.QUANTUM_CHAOS -> if (hash % 2 == 0) DetectorCharge.POSITIVE else DetectorCharge.NEGATIVE
+                direction == ReactionDirection.DECAY -> DetectorCharge.NEGATIVE
+                direction == ReactionDirection.ASCEND -> DetectorCharge.POSITIVE
+                else -> when (kotlin.math.abs(hash) % 3) {
+                    0 -> DetectorCharge.POSITIVE
+                    1 -> DetectorCharge.NEGATIVE
+                    else -> DetectorCharge.NEUTRAL
+                }
+            }
+            val mass = when {
+                reactantCount >= 4 || condition == ForgeCondition.HIGH_PRESSURE -> DetectorMassClass.HEAVY
+                direction == ReactionDirection.DECAY -> DetectorMassClass.LIGHT
+                else -> when (kotlin.math.abs(hash / 3) % 3) {
+                    0 -> DetectorMassClass.LIGHT
+                    1 -> DetectorMassClass.MEDIUM
+                    else -> DetectorMassClass.HEAVY
+                }
+            }
+            val intensity = (0.35f + (reactantCount * 0.12f) +
+                if (condition == ForgeCondition.QUANTUM_CHAOS || condition == ForgeCondition.STELLAR_HEAT) 0.18f else 0f)
+                .coerceIn(0.2f, 1.0f)
+            return DetectorTelemetry(
+                charge = charge,
+                massClass = mass,
+                showerIntensity = intensity,
+                primarySlugSeed = kotlin.math.abs(hash) + 1
+            )
+        }
+    }
+}
+
 data class WorldProfile(
     val slug: String,
     val name: String,
@@ -389,6 +586,8 @@ data class DiscoveredElement(
     val reactionDirection: String = ReactionDirection.ORIGIN.id,
     val starter: Boolean = false,
     val coinedByPlayer: Boolean = false,
+    val isRealWorldConcept: Boolean = true,
+    val discoveredByName: String = "",
     @ServerTimestamp val discoveredAt: Timestamp? = null
 )
 
@@ -420,9 +619,35 @@ data class GlobalElementStat(
     val scaleTier: String = ScaleTier.ATOM.id,
     val discoveryCount: Long = 1L,
     val firstDiscovererUid: String = "",
+    val firstDiscovererName: String = "",
+    val isRealWorldConcept: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+@Keep
+@IgnoreExtraProperties
+data class GlobalRecipeStat(
+    @DocumentId val comboKey: String = "",
+    val primarySlug: String = "",
+    val primaryName: String = "",
+    val ingredientNames: List<String> = emptyList(),
+    val roomId: String = ForgeRoom.MAIN.id,
+    val craftCount: Long = 1L,
+    val firstDiscovererUid: String = "",
+    val firstDiscovererName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val popularityLabel: String
+        get() = when {
+            craftCount <= 1L -> "1-of-1 Rare Recipe"
+            craftCount <= 5L -> "Mythic Recipe ($craftCount crafts)"
+            craftCount <= 25L -> "Rare Recipe ($craftCount crafts)"
+            craftCount <= 100L -> "Uncommon Recipe ($craftCount crafts)"
+            else -> "Common Recipe ($craftCount crafts)"
+        }
+}
 
 data class SynthesizedItemDraft(
     val slug: String,
@@ -431,7 +656,8 @@ data class SynthesizedItemDraft(
     val emoji: String,
     val scaleTier: ScaleTier,
     val lore: String,
-    val tags: List<String>
+    val tags: List<String>,
+    val isRealWorldConcept: Boolean = true
 )
 
 data class SynthesisDraft(
@@ -439,7 +665,13 @@ data class SynthesisDraft(
     val byproducts: List<SynthesizedItemDraft>,
     val chainSteps: List<String>,
     val reactionDirection: ReactionDirection,
-    val reactionExplanation: String
+    val reactionExplanation: String,
+    val detectorTelemetry: DetectorTelemetry = DetectorTelemetry.deterministicFor(
+        slug = primary.slug,
+        direction = reactionDirection,
+        condition = ForgeCondition.AMBIENT,
+        reactantCount = 2
+    )
 )
 
 data class EnrichedElement(
@@ -450,6 +682,24 @@ data class EnrichedElement(
     val scale: ScaleTier get() = ScaleTier.fromId(element.scaleTier)
     val direction: ReactionDirection get() = ReactionDirection.fromId(element.reactionDirection)
     val globalCount: Long get() = globalStat?.discoveryCount ?: 1L
+    val isRealWorldConcept: Boolean get() = globalStat?.isRealWorldConcept ?: element.isRealWorldConcept
+    val canBeCoined: Boolean get() = !element.starter && !isRealWorldConcept
+    val isPurpleMythical: Boolean get() = !element.starter && !isRealWorldConcept
+    val isGoldFirstDiscovery: Boolean get() = !element.starter && isRealWorldConcept && globalCount <= 1L
+    val firstDiscovererLabel: String?
+        get() {
+            val name = globalStat?.firstDiscovererName?.takeIf { it.isNotBlank() }
+                ?: element.discoveredByName.takeIf { it.isNotBlank() }
+            return when {
+                element.starter -> null
+                isPurpleMythical && name != null -> "Mythical • Coined by $name"
+                isPurpleMythical -> "Mythical • Uncharted Concept"
+                isGoldFirstDiscovery && name != null -> "First Discovered by $name"
+                isGoldFirstDiscovery -> "First Real-World Discovery"
+                name != null -> "First cataloged by $name"
+                else -> null
+            }
+        }
 }
 
 data class ReactionOutcome(
@@ -463,14 +713,17 @@ data class ReactionOutcome(
     val direction: ReactionDirection,
     val explanation: String,
     val wasRecalled: Boolean,
-    val unlockedCornerNow: CornerAnchor? = null
+    val unlockedCornerNow: CornerAnchor? = null,
+    val detectorTelemetry: DetectorTelemetry = DetectorTelemetry(),
+    val globalRecipeStat: GlobalRecipeStat? = null
 )
 
 data class CompanionComboSuggestion(
     val title: String,
     val reactantNames: List<String>,
     val recommendedCondition: ForgeCondition,
-    val reason: String
+    val reason: String,
+    val missingReactants: List<String> = emptyList()
 )
 
 data class CompanionResponse(
@@ -499,16 +752,21 @@ object ForgeIds {
         slugs: List<String>,
         condition: ForgeCondition,
         chamber: ForgeChamber = ForgeChamber.MATTER,
-        activeWorldSlug: String = ""
+        activeWorldSlug: String = "",
+        room: ForgeRoom = ForgeRoom.MAIN
     ): String {
         val sorted = slugs.map { slugify(it) }.sorted()
+        val normCondition = condition.id.trim().lowercase()
+        val normChamber = chamber.id.trim().lowercase()
+        val normRoom = room.id.trim().lowercase()
+        val roomPart = if (room == ForgeRoom.MAIN) "" else "__$normRoom"
         val scopeSuffix = when (chamber) {
-            ForgeChamber.MATTER -> condition.id
+            ForgeChamber.MATTER -> "$normCondition$roomPart"
             ForgeChamber.CIVILIZATION -> {
                 val world = slugify(activeWorldSlug.ifBlank { ForgeWorlds.DEFAULT_WORLD.slug })
-                "${condition.id}__${chamber.id}__$world"
+                "${normCondition}__${normChamber}__${world}$roomPart"
             }
-            else -> "${condition.id}__${chamber.id}"
+            else -> "${normCondition}__${normChamber}$roomPart"
         }
         val raw = "${sorted.joinToString("__")}__$scopeSuffix"
         if (raw.length <= 120) return raw
@@ -516,7 +774,7 @@ object ForgeIds {
             .digest(raw.toByteArray())
             .take(8)
             .joinToString("") { "%02x".format(it) }
-        return "rx_${sorted.joinToString("_").take(76)}_${chamber.id.take(8)}_$digest"
+        return "rx_${sorted.joinToString("_").take(76)}_${normChamber.take(8)}_$digest"
     }
 
     fun seedForUid(uid: String): Long {

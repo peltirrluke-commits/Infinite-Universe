@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Science
@@ -86,6 +87,7 @@ import com.example.ui.theme.CosmicSurfaceElevated
 import com.example.ui.theme.EmeraldNebula
 import com.example.ui.theme.IonCyan
 import com.example.ui.theme.MoltenGold
+import com.example.ui.theme.MythicalPurple
 import com.example.ui.theme.NebulaMuted
 import com.example.ui.theme.ScalePlanetColor
 import com.example.ui.theme.StarlightWhite
@@ -111,6 +113,7 @@ fun CodexScreen(
     onOpenWorkbenchWithElement: (DiscoveredElement) -> Unit = {},
     onToggleTimelineMode: (Boolean) -> Unit = {},
     onLoadRecipeIntoCrucible: (CraftRecipe) -> Unit = {},
+    onOpenCoinDialog: (EnrichedElement) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val chapters = remember(elements) { CodexOrganizer.buildChapters(elements) }
@@ -627,6 +630,14 @@ fun CodexScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     RarityBadge(rarity = inspected.rarity)
+                    when {
+                        inspected.isPurpleMythical -> MythicalPurpleBadge(
+                            label = inspected.firstDiscovererLabel ?: "Mythical Discovery"
+                        )
+                        inspected.isGoldFirstDiscovery -> FirstDiscoveredGoldBadge(
+                            label = inspected.firstDiscovererLabel ?: "First Real-World Discovery"
+                        )
+                    }
                     ScaleBadge(scale = inspected.scale)
                     DirectionBadge(direction = inspected.direction)
                     ForgeWorlds.extractWorldTag(inspected.element)?.let { worldSlug ->
@@ -664,6 +675,13 @@ fun CodexScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = inspected.rarity.color
                         )
+                        inspected.firstDiscovererLabel?.let { attr ->
+                            Text(
+                                text = "ATTRIBUTION: $attr",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (inspected.isPurpleMythical) MythicalPurple else MoltenGold
+                            )
+                        }
                         Text(
                             text = "ORIGIN: ${inspected.element.recipeFormula.ifBlank { "Primordial" }}",
                             style = MaterialTheme.typography.labelSmall,
@@ -673,6 +691,35 @@ fun CodexScreen(
                             text = "CHAPTER ${inspected.scale.romanNumeral}: ${inspected.scale.chapterTitle}",
                             style = MaterialTheme.typography.labelSmall,
                             color = inspected.scale.color
+                        )
+                    }
+                }
+
+                if (inspected.canBeCoined) {
+                    OutlinedButton(
+                        onClick = { onOpenCoinDialog(inspected) },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, MythicalPurple.copy(alpha = 0.8f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MythicalPurple),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .testTag("codex_coin_mythical_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (inspected.element.coinedByPlayer) {
+                                "Rename Mythical Discovery"
+                            } else {
+                                "Coin Mythical Name"
+                            },
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
                         )
                     }
                 }

@@ -5,14 +5,17 @@ import com.example.R
 import com.example.firebase.OperationType
 import com.example.firebase.handleFirestoreError
 import com.example.model.CornerAnchor
+import com.example.model.CosmicProgressionEvaluator
 import com.example.model.CraftRecipe
 import com.example.model.DiscoveredElement
 import com.example.model.EnrichedElement
 import com.example.model.ForgeChamber
 import com.example.model.ForgeCondition
 import com.example.model.ForgeIds
+import com.example.model.ForgeRoom
 import com.example.model.ForgeWorlds
 import com.example.model.GlobalElementStat
+import com.example.model.GlobalRecipeStat
 import com.example.model.RarityTier
 import com.example.model.ReactionDirection
 import com.example.model.ReactionOutcome
@@ -260,7 +263,8 @@ class ForgeRepository(
             batch.commit().await()
 
             // Register/increment global discovery counts safely
-            allStarters.forEach { registerGlobalDiscovery(uid, it) }
+            val creatorName = currentUniverse.displayName.ifBlank { "Explorer" }.take(40)
+            allStarters.forEach { registerGlobalDiscovery(uid, creatorName, it) }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -339,6 +343,60 @@ class ForgeRepository(
         }.awaitAll().filterNotNull().toMap()
     }
 
+    override suspend fun fetchGlobalRecipeStat(comboKey: String): GlobalRecipeStat? {
+        if (auth.currentUser == null || comboKey.isBlank()) return null
+        val path = "globalRecipes/$comboKey"
+        return try {
+            val snap = db.collection("globalRecipes").document(comboKey).get().await()
+            snap.toObject(
+                GlobalRecipeStat::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            null
+        }
+    }
+
+    override suspend fun seedCavemanGrunts(userId: String, existingSlugs: Set<String>): Result<Unit> {
+        if ("caveman_grunts" in existingSlugs) return Result.success(Unit)
+        val seed = CosmicProgressionEvaluator.cavemanGruntsSeedElement()
+        val path = "users/$userId/elements/${seed.slug}"
+        return try {
+            val uid = requireUserId()
+            check(uid == userId) { "Signed-in user changed." }
+            val ref = db.collection("users").document(uid).collection("elements").document(seed.slug)
+            val snap = ref.get().await()
+            if (!snap.exists()) {
+                ref.set(
+                    mapOf(
+                        "name" to seed.name,
+                        "symbolOrFormula" to seed.symbolOrFormula,
+                        "emoji" to seed.emoji,
+                        "scaleTier" to seed.scaleTier,
+                        "lore" to seed.lore,
+                        "tags" to seed.tags.take(5),
+                        "recipeFormula" to seed.recipeFormula,
+                        "reactionDirection" to seed.reactionDirection,
+                        "starter" to false,
+                        "coinedByPlayer" to false,
+                        "isRealWorldConcept" to true,
+                        "discoveredByName" to "AetherForge",
+                        "discoveredAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
     override suspend fun recordSynthesis(
         userId: String,
         universe: UserUniverse,
@@ -349,6 +407,7 @@ class ForgeRepository(
         draft: SynthesisDraft,
         isMutationUpdate: Boolean,
         chamber: ForgeChamber,
+        room: ForgeRoom,
         activeWorld: WorldProfile,
         activeEpoch: Int
     ): Result<ReactionOutcome> {
@@ -381,12 +440,13 @@ class ForgeRepository(
             }
 
             // Update global stats for each brand-new personal discovery
+            val discovererName = universe.displayName.trim().ifBlank { "Explorer" }.take(40)
             val globalStatsMap = mutableMapOf<String, GlobalElementStat>()
             val allDrafts = listOf(normalizedPrimary) + draft.byproducts
             for (item in allDrafts) {
                 val isNew = newlyDiscoveredDrafts.any { it.slug == item.slug }
                 val stat = if (isNew) {
-                    registerGlobalDiscovery(uid, item)
+                    registerGlobalDiscovery(uid, discovererName, item)
                 } else {
                     fetchSingleGlobalStat(item.slug)
                 }
@@ -394,6 +454,14 @@ class ForgeRepository(
                     globalStatsMap[item.slug] = stat
                 }
             }
+            val globalRecipeStat = recordGlobalRecipeUsage(
+                uid = uid,
+                discovererName = discovererName,
+                comboKey = comboKey,
+                primary = normalizedPrimary,
+                reactants = reactants,
+                room = room
+            )
 
             val newUniquesGained = newlyDiscoveredDrafts.count { item ->
                 val stat = globalStatsMap[item.slug]
@@ -450,6 +518,7 @@ class ForgeRepository(
 
             newlyDiscoveredDrafts.forEach { item ->
                 val elRef = userRef.collection("elements").document(item.slug)
+                val firstFinder = globalStatsMap[item.slug]?.firstDiscovererName?.takeIf { it.isNotBlank() } ?: discovererName
                 batch.set(
                     elRef,
                     mapOf(
@@ -463,6 +532,8 @@ class ForgeRepository(
                         "reactionDirection" to draft.reactionDirection.id,
                         "starter" to false,
                         "coinedByPlayer" to false,
+                        "isRealWorldConcept" to item.isRealWorldConcept,
+                        "discoveredByName" to firstFinder,
                         "discoveredAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -484,6 +555,7 @@ class ForgeRepository(
 
             batch.commit().await()
 
+            val primaryStat = globalStatsMap[normalizedPrimary.slug]
             val primaryModel = DiscoveredElement(
                 slug = normalizedPrimary.slug,
                 name = normalizedPrimary.name,
@@ -494,9 +566,10 @@ class ForgeRepository(
                 tags = normalizedPrimary.tags,
                 recipeFormula = recipeFormula,
                 reactionDirection = draft.reactionDirection.id,
-                starter = false
+                starter = false,
+                isRealWorldConcept = normalizedPrimary.isRealWorldConcept,
+                discoveredByName = primaryStat?.firstDiscovererName?.takeIf { it.isNotBlank() } ?: discovererName
             )
-            val primaryStat = globalStatsMap[normalizedPrimary.slug]
             val primaryEnriched = EnrichedElement(
                 element = primaryModel,
                 globalStat = primaryStat,
@@ -504,6 +577,7 @@ class ForgeRepository(
             )
 
             val enrichedByproducts = draft.byproducts.map { bp ->
+                val bpStat = globalStatsMap[bp.slug]
                 val bpModel = DiscoveredElement(
                     slug = bp.slug,
                     name = bp.name,
@@ -514,9 +588,10 @@ class ForgeRepository(
                     tags = bp.tags,
                     recipeFormula = recipeFormula,
                     reactionDirection = draft.reactionDirection.id,
-                    starter = false
+                    starter = false,
+                    isRealWorldConcept = bp.isRealWorldConcept,
+                    discoveredByName = bpStat?.firstDiscovererName?.takeIf { it.isNotBlank() } ?: discovererName
                 )
-                val bpStat = globalStatsMap[bp.slug]
                 val bpEnriched = EnrichedElement(
                     element = bpModel,
                     globalStat = bpStat,
@@ -537,7 +612,9 @@ class ForgeRepository(
                     direction = draft.reactionDirection,
                     explanation = draft.reactionExplanation,
                     wasRecalled = false,
-                    unlockedCornerNow = unlockedCornerNow
+                    unlockedCornerNow = unlockedCornerNow,
+                    detectorTelemetry = draft.detectorTelemetry,
+                    globalRecipeStat = globalRecipeStat
                 )
             )
         } catch (e: CancellationException) {
@@ -557,6 +634,11 @@ class ForgeRepository(
         val cleanName = newName.trim().take(64)
         if (cleanName.isBlank()) {
             return Result.failure(IllegalArgumentException("Name cannot be empty."))
+        }
+        if (element.starter || element.isRealWorldConcept) {
+            return Result.failure(
+                IllegalArgumentException("Real-world discoveries keep their official name. Only Mythical uncharted concepts can be coined!")
+            )
         }
         val docPath = "users/$userId/elements/${element.slug}"
         return try {
@@ -646,10 +728,12 @@ class ForgeRepository(
 
     private suspend fun registerGlobalDiscovery(
         uid: String,
+        discovererName: String,
         item: SynthesizedItemDraft
     ): GlobalElementStat? {
         val path = "globalElements/${item.slug}"
         val ref = db.collection("globalElements").document(item.slug)
+        val safeName = discovererName.trim().ifBlank { "Explorer" }.take(40)
         return try {
             db.runTransaction { tx ->
                 val snap = tx.get(ref)
@@ -663,6 +747,8 @@ class ForgeRepository(
                             "scaleTier" to item.scaleTier.id,
                             "discoveryCount" to 1L,
                             "firstDiscovererUid" to uid,
+                            "firstDiscovererName" to safeName,
+                            "isRealWorldConcept" to item.isRealWorldConcept,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
@@ -674,7 +760,9 @@ class ForgeRepository(
                         emoji = item.emoji,
                         scaleTier = item.scaleTier.id,
                         discoveryCount = 1L,
-                        firstDiscovererUid = uid
+                        firstDiscovererUid = uid,
+                        firstDiscovererName = safeName,
+                        isRealWorldConcept = item.isRealWorldConcept
                     )
                 } else {
                     val currentCount = (snap.getLong("discoveryCount") ?: 1L)
@@ -693,7 +781,9 @@ class ForgeRepository(
                         emoji = snap.getString("emoji") ?: item.emoji,
                         scaleTier = snap.getString("scaleTier") ?: item.scaleTier.id,
                         discoveryCount = nextCount,
-                        firstDiscovererUid = snap.getString("firstDiscovererUid") ?: ""
+                        firstDiscovererUid = snap.getString("firstDiscovererUid") ?: "",
+                        firstDiscovererName = snap.getString("firstDiscovererName") ?: safeName,
+                        isRealWorldConcept = snap.getBoolean("isRealWorldConcept") ?: item.isRealWorldConcept
                     )
                 }
             }.await()
@@ -701,6 +791,75 @@ class ForgeRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            null
+        }
+    }
+
+    private suspend fun recordGlobalRecipeUsage(
+        uid: String,
+        discovererName: String,
+        comboKey: String,
+        primary: SynthesizedItemDraft,
+        reactants: List<DiscoveredElement>,
+        room: ForgeRoom
+    ): GlobalRecipeStat? {
+        val path = "globalRecipes/$comboKey"
+        val ref = db.collection("globalRecipes").document(comboKey)
+        val safeName = discovererName.trim().ifBlank { "Explorer" }.take(40)
+        val ingredientNames = reactants.map { it.name.take(40) }.take(5)
+        return try {
+            db.runTransaction { tx ->
+                val snap = tx.get(ref)
+                if (!snap.exists()) {
+                    tx.set(
+                        ref,
+                        mapOf(
+                            "primarySlug" to primary.slug,
+                            "primaryName" to primary.name,
+                            "ingredientNames" to ingredientNames,
+                            "roomId" to room.id,
+                            "craftCount" to 1L,
+                            "firstDiscovererUid" to uid,
+                            "firstDiscovererName" to safeName,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    GlobalRecipeStat(
+                        comboKey = comboKey,
+                        primarySlug = primary.slug,
+                        primaryName = primary.name,
+                        ingredientNames = ingredientNames,
+                        roomId = room.id,
+                        craftCount = 1L,
+                        firstDiscovererUid = uid,
+                        firstDiscovererName = safeName
+                    )
+                } else {
+                    val nextCount = (snap.getLong("craftCount") ?: 1L) + 1L
+                    tx.update(
+                        ref,
+                        mapOf(
+                            "craftCount" to nextCount,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    GlobalRecipeStat(
+                        comboKey = comboKey,
+                        primarySlug = snap.getString("primarySlug") ?: primary.slug,
+                        primaryName = snap.getString("primaryName") ?: primary.name,
+                        ingredientNames = ingredientNames,
+                        roomId = snap.getString("roomId") ?: room.id,
+                        craftCount = nextCount,
+                        firstDiscovererUid = snap.getString("firstDiscovererUid") ?: uid,
+                        firstDiscovererName = snap.getString("firstDiscovererName") ?: safeName
+                    )
+                }
+            }.await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Non-blocking community recipe telemetry
             null
         }
     }

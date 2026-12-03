@@ -21,6 +21,7 @@ import com.example.model.CornerAnchor
 import com.example.model.CosmicProgressionEvaluator
 import com.example.model.CraftRecipe
 import com.example.model.CrucibleVisualAura
+import com.example.model.DetectorTelemetry
 import com.example.model.DiscoveredElement
 import com.example.model.DiscoveryAchievement
 import com.example.model.DynamicAchievement
@@ -29,6 +30,7 @@ import com.example.model.EvolutionMetrics
 import com.example.model.ForgeChamber
 import com.example.model.ForgeCondition
 import com.example.model.ForgeIds
+import com.example.model.ForgeRoom
 import com.example.model.ForgeWorlds
 import com.example.model.GlobalElementStat
 import com.example.model.NovaContextCondenser
@@ -76,6 +78,7 @@ data class ForgeInteractiveState(
     val combineMode: CombineMode = CombineMode.TWO,
     val selectedCondition: ForgeCondition = ForgeCondition.AMBIENT,
     val activeChamber: ForgeChamber = ForgeChamber.MATTER,
+    val activeRoom: ForgeRoom = ForgeRoom.MAIN,
     val activeWorldSlug: String = ForgeWorlds.DEFAULT_WORLD.slug,
     val chainReactEnabled: Boolean = false,
     val selectedSlots: List<DiscoveredElement?> = listOf(null, null),
@@ -109,6 +112,8 @@ data class ForgeInteractiveState(
     val ledgerSortMode: LedgerSortMode = LedgerSortMode.MOST_USED,
     val codexTimelineMode: Boolean = false,
     val collisionPulseKey: Int = 0,
+    val improbabilitySpikePercent: Float = 0f,
+    val lastDetectorTelemetry: DetectorTelemetry = DetectorTelemetry(),
     val novaFieldAlert: NovaFieldAlert? = null,
     val novaWindow: NovaWindowState = NovaWindowState(),
     val coiningTarget: EnrichedElement? = null,
@@ -163,6 +168,7 @@ class ForgeViewModel(
     private var seenUnlockIds: MutableSet<String> = mutableSetOf()
     private var highestSeenClearanceLevel: Int = 1
     private var baselineProgressCaptured: Boolean = false
+    private var cavemanGruntsSeedAttempted: Boolean = false
 
     val universeState: StateFlow<UniverseStreamState> = combine(
         forgeRepository.observeUserUniverse(currentUserId),
@@ -249,14 +255,36 @@ class ForgeViewModel(
                 }
             }
         }
-        ledgerRepository?.let { ledger ->
-            viewModelScope.launch {
-                universeState.collect { stream ->
-                    if (stream is UniverseStreamState.Ready && stream.universe.bigBangTriggered) {
-                        ledger.syncUniverseIntoLedger(currentUserId, stream.elements, stream.recipes)
+        viewModelScope.launch {
+            universeState.collect { stream ->
+                if (stream is UniverseStreamState.Ready && stream.universe.bigBangTriggered) {
+                    ledgerRepository?.syncUniverseIntoLedger(currentUserId, stream.elements, stream.recipes)
+                    val progression = CosmicProgressionEvaluator.evaluate(stream.elements, stream.recipes)
+                    if (progression.shouldAutoGrantCavemanGrunts && !cavemanGruntsSeedAttempted) {
+                        cavemanGruntsSeedAttempted = true
+                        val existingSlugs = stream.elements.map { it.element.slug }.toSet()
+                        val seedRes = forgeRepository.seedCavemanGrunts(currentUserId, existingSlugs)
+                        if (seedRes.isSuccess) {
+                            _interactive.update { state ->
+                                state.copy(
+                                    novaFieldAlert = state.novaFieldAlert ?: NovaFieldAlert(
+                                        id = "room_concepts_grunts",
+                                        badge = "💬 WORDS & CONCEPTS OPEN",
+                                        title = "Caveman Grunts Seeded",
+                                        detail = "Swipe to Words & Concepts or combine Caveman Grunts with Mouth, Hands, or Minds!",
+                                        emoji = "🗣️",
+                                        accent = com.example.ui.theme.ScaleConsciousnessColor
+                                    )
+                                )
+                            }
+                        } else {
+                            cavemanGruntsSeedAttempted = false
+                        }
                     }
                 }
             }
+        }
+        ledgerRepository?.let { ledger ->
             viewModelScope.launch {
                 val restored = ledger.getLatestNovaWindow(currentUserId)
                 if (restored != null) {
@@ -306,6 +334,28 @@ class ForgeViewModel(
         return CosmicProgressionEvaluator.evaluate(ready.elements, ready.recipes)
     }
 
+    fun selectRoom(room: ForgeRoom) {
+        val progression = currentProgression()
+        if (progression != null && !progression.isRoomUnlocked(room)) {
+            _interactive.update {
+                it.copy(transientError = CosmicProgressionEvaluator.roomLockedReason(room, progression))
+            }
+            return
+        }
+        _interactive.update { state ->
+            val targetChamber = if (progression == null || room.defaultChamber in progression.currentEpoch.unlockedChambers) {
+                room.defaultChamber
+            } else {
+                state.activeChamber
+            }
+            state.copy(
+                activeRoom = room,
+                activeChamber = targetChamber,
+                transientError = null
+            )
+        }
+    }
+
     fun selectChamber(chamber: ForgeChamber) {
         val progression = currentProgression()
         if (progression != null && chamber !in progression.currentEpoch.unlockedChambers) {
@@ -329,6 +379,11 @@ class ForgeViewModel(
             progression != null && ForgeChamber.LIFE_BIO in progression.currentEpoch.unlockedChambers -> ForgeChamber.LIFE_BIO
             else -> _interactive.value.activeChamber
         }
+        val nextRoom = when {
+            progression?.isRoomUnlocked(ForgeRoom.CIVILIZATION) == true -> ForgeRoom.CIVILIZATION
+            progression?.isRoomUnlocked(ForgeRoom.SOLAR_SYSTEM) == true -> ForgeRoom.SOLAR_SYSTEM
+            else -> _interactive.value.activeRoom
+        }
         val notice = if (civUnlocked || progression == null) {
             null
         } else {
@@ -338,6 +393,7 @@ class ForgeViewModel(
             it.copy(
                 activeWorldSlug = worldElement.slug,
                 activeChamber = nextChamber,
+                activeRoom = nextRoom,
                 transientError = notice
             )
         }
@@ -459,6 +515,7 @@ class ForgeViewModel(
 
         val condition = state.selectedCondition
         val chamber = state.activeChamber
+        val room = state.activeRoom
         val availableWorlds = ForgeWorlds.availableWorlds(ready.elements)
         val activeWorld: WorldProfile = availableWorlds.firstOrNull { it.slug == state.activeWorldSlug }
             ?: ForgeWorlds.DEFAULT_WORLD
@@ -468,14 +525,15 @@ class ForgeViewModel(
             slugs = reactants.map { it.slug },
             condition = condition,
             chamber = chamber,
-            activeWorldSlug = activeWorld.slug
+            activeWorldSlug = activeWorld.slug,
+            room = room
         )
 
         viewModelScope.launch {
             _interactive.update {
                 it.copy(
                     isSynthesizing = true,
-                    synthesizingLiveLabel = "Forging in ${chamber.label}...",
+                    synthesizingLiveLabel = "Forging in ${room.shortLabel} • ${chamber.label}...",
                     transientError = null
                 )
             }
@@ -489,6 +547,7 @@ class ForgeViewModel(
             if (existingRecipe != null && !mutateVariant) {
                 val allSlugs = listOf(existingRecipe.primarySlug) + existingRecipe.byproductSlugs
                 val freshStats = forgeRepository.fetchGlobalStats(allSlugs)
+                val recipeStat = forgeRepository.fetchGlobalRecipeStat(comboKey)
                 globalStatsCache.update { it + freshStats }
 
                 val primaryEl = ready.elements.firstOrNull { it.element.slug == existingRecipe.primarySlug }
@@ -519,6 +578,14 @@ class ForgeViewModel(
                     found to false
                 }
 
+                val direction = ReactionDirection.fromId(existingRecipe.reactionDirection)
+                val telemetry = DetectorTelemetry.deterministicFor(
+                    slug = primaryEl.element.slug,
+                    direction = direction,
+                    condition = condition,
+                    reactantCount = reactants.size
+                )
+
                 val outcome = ReactionOutcome(
                     comboKey = comboKey,
                     condition = condition,
@@ -527,9 +594,11 @@ class ForgeViewModel(
                     primaryIsNew = false,
                     byproducts = byproducts,
                     chainSteps = existingRecipe.chainSteps,
-                    direction = ReactionDirection.fromId(existingRecipe.reactionDirection),
+                    direction = direction,
                     explanation = existingRecipe.reactionExplanation,
-                    wasRecalled = true
+                    wasRecalled = true,
+                    detectorTelemetry = telemetry,
+                    globalRecipeStat = recipeStat
                 )
 
                 applyOutcomeToState(outcome)
@@ -562,7 +631,8 @@ class ForgeViewModel(
                         reactants = reactants,
                         condition = condition,
                         chamber = chamber,
-                        activeWorld = activeWorld
+                        activeWorld = activeWorld,
+                        room = room
                     )
                 )
             } else {
@@ -571,11 +641,13 @@ class ForgeViewModel(
                     condition = condition,
                     universe = ready.universe,
                     chamber = chamber,
+                    room = room,
                     activeWorld = activeWorld,
                     interplanetaryUnlocked = checkpoint.unlocked,
                     progression = progression,
                     sqlHistoryDigest = historyDigest,
                     excludedResultName = excludedName,
+                    isMutationUpdate = mutateVariant,
                     onPartialName = { forgedName ->
                         _interactive.update {
                             if (it.isSynthesizing) {
@@ -592,7 +664,8 @@ class ForgeViewModel(
                             reactants = reactants,
                             condition = condition,
                             chamber = chamber,
-                            activeWorld = activeWorld
+                            activeWorld = activeWorld,
+                            room = room
                         )
                     )
                 } else {
@@ -614,6 +687,7 @@ class ForgeViewModel(
                         draft = draft,
                         isMutationUpdate = isMutationUpdate,
                         chamber = chamber,
+                        room = room,
                         activeWorld = activeWorld,
                         activeEpoch = progression.currentEpoch.level
                     )
@@ -680,12 +754,26 @@ class ForgeViewModel(
             } else {
                 List(state.combineMode.slotCount) { null }
             }
+            val reactionSpike = when {
+                outcome.primary.isPurpleMythical && outcome.primaryIsNew -> 14f
+                outcome.primary.isGoldFirstDiscovery && outcome.primaryIsNew -> 10f
+                outcome.condition == ForgeCondition.QUANTUM_CHAOS || state.activeChamber == ForgeChamber.PARADOX -> 18f
+                outcome.primaryIsNew -> 7f
+                else -> 0f
+            }
+            val nextSpike = if (reactionSpike > 0f) {
+                (state.improbabilitySpikePercent * 0.55f + reactionSpike).coerceAtMost(35f)
+            } else {
+                (state.improbabilitySpikePercent * 0.5f).let { if (it < 0.8f) 0f else it }
+            }
             state.copy(
                 isSynthesizing = false,
                 synthesizingLiveLabel = null,
                 latestOutcome = outcome,
                 selectedSlots = nextSlots,
                 collisionPulseKey = state.collisionPulseKey + 1,
+                improbabilitySpikePercent = nextSpike,
+                lastDetectorTelemetry = outcome.detectorTelemetry,
                 transientError = null
             )
         }
@@ -1229,8 +1317,13 @@ class ForgeViewModel(
                 _interactive.update { it.copy(novaWindow = activeWindow) }
             }
 
+            val topUsedSlugs = ledgerStats.value
+                .sortedByDescending { it.timesUsedAsReactant }
+                .take(15)
+                .map { it.slug }
+
             val result = if (isSandbox && !isOnlineCheck()) {
-                Result.success(buildOfflineCompanionResponse(elementList, progression))
+                Result.success(buildOfflineCompanionResponse(elementList, progression, state.activeRoom))
             } else {
                 val firstAttempt = aiRepository.consultCompanion(
                     question = question,
@@ -1239,10 +1332,12 @@ class ForgeViewModel(
                     activeCondition = state.selectedCondition,
                     universe = ready.universe,
                     chamber = state.activeChamber,
+                    room = state.activeRoom,
                     activeWorld = activeWorld,
                     interplanetaryUnlocked = checkpoint.unlocked,
                     progression = progression,
                     sqlTelemetryDigest = sqlDigest,
+                    topUsedSlugs = topUsedSlugs,
                     windowNumber = activeWindow.windowNumber,
                     condensedBrief = activeWindow.condensedBrief,
                     recentTurns = activeWindow.turns
@@ -1250,7 +1345,7 @@ class ForgeViewModel(
                 if (firstAttempt.isSuccess) {
                     firstAttempt
                 } else if (isSandbox && isLikelyOfflineFailure(firstAttempt.exceptionOrNull())) {
-                    Result.success(buildOfflineCompanionResponse(elementList, progression))
+                    Result.success(buildOfflineCompanionResponse(elementList, progression, state.activeRoom))
                 } else {
                     // AI faltered: condense state deterministically via History summary and hand off to a clean fresh window
                     val recoveryBrief = NovaContextCondenser.buildDeterministicBrief(
@@ -1284,16 +1379,18 @@ class ForgeViewModel(
                         activeCondition = state.selectedCondition,
                         universe = ready.universe,
                         chamber = state.activeChamber,
+                        room = state.activeRoom,
                         activeWorld = activeWorld,
                         interplanetaryUnlocked = checkpoint.unlocked,
                         progression = progression,
                         sqlTelemetryDigest = sqlDigest,
+                        topUsedSlugs = topUsedSlugs,
                         windowNumber = activeWindow.windowNumber,
                         condensedBrief = activeWindow.condensedBrief,
                         recentTurns = emptyList()
                     )
                     if (retryAttempt.isFailure && isLikelyOfflineFailure(retryAttempt.exceptionOrNull())) {
-                        Result.success(buildOfflineCompanionResponse(elementList, progression))
+                        Result.success(buildOfflineCompanionResponse(elementList, progression, state.activeRoom))
                     } else {
                         retryAttempt
                     }
@@ -1302,9 +1399,21 @@ class ForgeViewModel(
 
             result.fold(
                 onSuccess = { response ->
+                    val ownedNames = elementList.map { it.name.lowercase() }.toSet() +
+                        CornerAnchor.entries.map { it.label.lowercase() }
+                    val ownedSlugs = elementList.map { it.slug }.toSet() +
+                        CornerAnchor.entries.map { it.id }
+                    val annotatedResponse = response.copy(
+                        suggestions = response.suggestions.map { suggestion ->
+                            val missing = suggestion.reactantNames.filter { req ->
+                                req.lowercase() !in ownedNames && ForgeIds.slugify(req) !in ownedSlugs
+                            }
+                            suggestion.copy(missingReactants = missing)
+                        }
+                    )
                     val updatedTurns = activeWindow.turns + NovaTurnRecord(
                         question = question,
-                        reply = response.reply
+                        reply = annotatedResponse.reply
                     )
                     val updatedWindow = activeWindow.copy(turns = updatedTurns)
                     ledgerRepository?.saveNovaWindowSnapshot(
@@ -1317,7 +1426,7 @@ class ForgeViewModel(
                     _interactive.update {
                         it.copy(
                             isCompanionThinking = false,
-                            companionResponse = response,
+                            companionResponse = annotatedResponse,
                             novaWindow = updatedWindow
                         )
                     }
@@ -1366,10 +1475,42 @@ class ForgeViewModel(
 
     private fun buildOfflineCompanionResponse(
         available: List<DiscoveredElement>,
-        progression: ProgressionSnapshot
+        progression: ProgressionSnapshot,
+        activeRoom: ForgeRoom = ForgeRoom.MAIN
     ): CompanionResponse {
         val names = available.map { it.name.lowercase() }.toSet()
         val suggestions = buildList {
+            if ("caveman grunts" in names && "mouth" in names) {
+                add(
+                    CompanionComboSuggestion(
+                        title = "Invent Yelling!",
+                        reactantNames = listOf("Caveman Grunts", "Mouth"),
+                        recommendedCondition = ForgeCondition.AMBIENT,
+                        reason = "Combine Caveman Grunts with Mouth to evolve from vocal grunts to pure Yelling."
+                    )
+                )
+            }
+            if ("hands" in names && ("human" in names || progression.foundingSentientBeing != null)) {
+                val beingName = progression.foundingSentientBeing?.name ?: "Human"
+                add(
+                    CompanionComboSuggestion(
+                        title = "First Gesture: Waving",
+                        reactantNames = listOf("Hands", beingName),
+                        recommendedCondition = ForgeCondition.AMBIENT,
+                        reason = "Pair Hands with a Sentient Being to discover Waving."
+                    )
+                )
+            }
+            if (progression.maxSlots >= 3 && "fish" in names && "feet" in names && "shoes" in names) {
+                add(
+                    CompanionComboSuggestion(
+                        title = "Mythical Bipedal Fish (3x)",
+                        reactantNames = listOf("Fish", "Feet", "Shoes"),
+                        recommendedCondition = ForgeCondition.AMBIENT,
+                        reason = "Gives Fish a straight spine and stylish shoes — though gills still demand swimming!"
+                    )
+                )
+            }
             if (progression.maxSlots >= 4 &&
                 "carbon" in names && "hydrogen" in names && "nitrogen" in names && "oxygen" in names
             ) {
@@ -1398,7 +1539,7 @@ class ForgeViewModel(
                         title = "Bond Molecular Matter",
                         reactantNames = listOf("Atoms", "Matter"),
                         recommendedCondition = ForgeCondition.AMBIENT,
-                        reason = "In Matter it bonds Molecules; in Planets (Epoch II+) it forms an Ocean World."
+                        reason = "In Matter it bonds Molecules; in Solar System / Planets (Epoch II+) it forms an Ocean World."
                     )
                 )
             }
@@ -1413,8 +1554,14 @@ class ForgeViewModel(
                 )
             }
         }
+        val roomFlavor = when (activeRoom) {
+            ForgeRoom.SOLAR_SYSTEM -> "Your Solar System bay is calibrated — toss Stars and Worlds into orbit!"
+            ForgeRoom.CIVILIZATION -> "Founding society with ${progression.foundingSentientBeing?.name ?: "your beings"} — try limbs, tools, or goofy laws!"
+            ForgeRoom.CONCEPTS -> "Words & Concepts is humming with Caveman Grunts — anything from Yelling to Bipedal Fish is fair game!"
+            ForgeRoom.MAIN -> "Anything goes in the Main Room! Try real science, places, limbs, or culinary 5-slot combos."
+        }
         return CompanionResponse(
-            reply = "${progression.currentEpoch.shortLabel} (${progression.maxSlots} slots unlocked): ${progression.nextStepPrompt}",
+            reply = "${progression.currentEpoch.shortLabel} (${progression.maxSlots} slots unlocked): ${progression.nextStepPrompt}\n\n$roomFlavor",
             suggestions = suggestions
         )
     }
@@ -1426,12 +1573,15 @@ class ForgeViewModel(
         val resolved = suggestion.reactantNames.mapNotNull { requested ->
             available.firstOrNull { it.name.equals(requested, ignoreCase = true) }
                 ?: available.firstOrNull { it.slug == ForgeIds.slugify(requested) }
+                ?: CornerAnchor.entries.firstOrNull { it.label.equals(requested, ignoreCase = true) }?.toDiscoveredElement()
         }
-        if (resolved.size < 2) {
+        if (suggestion.missingReactants.isNotEmpty() || resolved.size < suggestion.reactantNames.size || resolved.size < 2) {
+            val missingLabel = suggestion.missingReactants.takeIf { it.isNotEmpty() }?.joinToString(", ")
+                ?: "some suggested reactants"
             _interactive.update {
                 it.copy(
                     showCompanionSheet = false,
-                    transientError = "Some suggested reactants aren't in your tray yet."
+                    transientError = "Craft $missingLabel first before loading '${suggestion.title}'."
                 )
             }
             return

@@ -4,11 +4,15 @@ import android.util.Log
 import com.example.model.CompanionComboSuggestion
 import com.example.model.CompanionResponse
 import com.example.model.CornerAnchor
+import com.example.model.DetectorCharge
+import com.example.model.DetectorMassClass
+import com.example.model.DetectorTelemetry
 import com.example.model.DiscoveredElement
 import com.example.model.DynamicAchievement
 import com.example.model.ForgeChamber
 import com.example.model.ForgeCondition
 import com.example.model.ForgeIds
+import com.example.model.ForgeRoom
 import com.example.model.ForgeWorlds
 import com.example.model.ProgressionSnapshot
 import com.example.model.ReactionDirection
@@ -62,7 +66,21 @@ class AiSynthesisRepository {
                 description = "Optional arrow cascade like 'Ds-271 -> Ra -> Lead (82)' or empty string ''."
             ),
             "topic" to Schema.string(
-                description = "1 lowercase topic tag for Codex grouping (e.g. 'fusion', 'crystal', 'ocean', 'breath', 'emotion', 'star')."
+                description = "1 lowercase topic tag for Codex grouping (e.g. 'fusion', 'crystal', 'ocean', 'action', 'limb', 'food', 'star')."
+            ),
+            "isRealWorldConcept" to Schema.boolean(
+                description = "True if this thing/place/action/concept already exists in real life (e.g. Water, Flour, Cake, Yelling, Waving, State of Florida). False ONLY if it is a brand-new mythical, sci-fi, or never-before-existed invention (e.g. Bipedal Fish, Chrono-Toast)."
+            ),
+            "detectorCharge" to Schema.enumeration(
+                values = listOf("positive", "neutral", "negative"),
+                description = "Particle detector charge polarity for 2D bubble-chamber track curvature."
+            ),
+            "detectorMass" to Schema.enumeration(
+                values = listOf("light", "medium", "heavy"),
+                description = "Effective mass class shaping bubble-chamber track radius."
+            ),
+            "showerIntensity" to Schema.double(
+                description = "Collision particle shower intensity from 0.2 to 1.0."
             )
         )
     )
@@ -239,26 +257,30 @@ class AiSynthesisRepository {
         condition: ForgeCondition,
         universe: UserUniverse,
         chamber: ForgeChamber = ForgeChamber.MATTER,
+        room: ForgeRoom = ForgeRoom.MAIN,
         activeWorld: WorldProfile = ForgeWorlds.DEFAULT_WORLD,
         interplanetaryUnlocked: Boolean = false,
         progression: ProgressionSnapshot? = null,
         sqlHistoryDigest: String = "",
         excludedResultName: String? = null,
+        isMutationUpdate: Boolean = false,
         onPartialName: ((String) -> Unit)? = null
     ): Result<SynthesisDraft> {
         return try {
-            onPartialName?.invoke("Synthesizing in ${chamber.label}...")
+            onPartialName?.invoke("Synthesizing in ${room.label}...")
             val userContext = SynthesisContextBuilder.fromUniverse(universe)
             val prompt = buildFastSynthesisPrompt(
                 reactants = reactants,
                 condition = condition,
                 userContext = userContext,
                 chamber = chamber,
+                room = room,
                 activeWorld = activeWorld,
                 interplanetaryUnlocked = interplanetaryUnlocked,
                 progression = progression,
                 sqlHistoryDigest = sqlHistoryDigest,
-                excludedResultName = excludedResultName
+                excludedResultName = excludedResultName,
+                isMutationUpdate = isMutationUpdate
             )
             val rawJson = executeUnaryWithFallbacks(
                 prompt = prompt,
@@ -268,7 +290,15 @@ class AiSynthesisRepository {
                     bareFallbackModel to 22_000L
                 )
             )
-            Result.success(parseFlatSynthesisJson(rawJson, chamber, activeWorld))
+            Result.success(
+                parseFlatSynthesisJson(
+                    rawJson = rawJson,
+                    chamber = chamber,
+                    condition = condition,
+                    reactantCount = reactants.size,
+                    activeWorld = activeWorld
+                )
+            )
         } catch (e: CancellationException) {
             if (e is kotlinx.coroutines.TimeoutCancellationException) {
                 Log.e(TAG, "Synthesis timed out", e)
@@ -282,6 +312,60 @@ class AiSynthesisRepository {
         }
     }
 
+    fun buildCuratedInventorySlice(
+        availableElements: List<DiscoveredElement>,
+        question: String,
+        room: ForgeRoom,
+        topUsedSlugs: List<String> = emptyList()
+    ): List<DiscoveredElement> {
+        if (availableElements.size <= 60) return availableElements
+        val nonStarters = availableElements.filterNot { it.starter }
+        val starters = availableElements.filter { it.starter }
+        val chosen = linkedMapOf<String, DiscoveredElement>()
+
+        // 1. Always keep Starters (4)
+        starters.forEach { chosen[it.slug] = it }
+
+        // 2. 15 most recent & player-coined discoveries
+        nonStarters.filter { it.coinedByPlayer }
+            .takeLast(5)
+            .forEach { chosen.putIfAbsent(it.slug, it) }
+        nonStarters.takeLast(15)
+            .forEach { if (chosen.size < 20) chosen.putIfAbsent(it.slug, it) }
+
+        // 3. 15 most-used (from SQL Ledger) + highest-tier discoveries
+        topUsedSlugs.forEach { slug ->
+            availableElements.firstOrNull { it.slug == slug }?.let {
+                if (chosen.size < 32) chosen.putIfAbsent(it.slug, it)
+            }
+        }
+        nonStarters.sortedByDescending { ScaleTier.fromId(it.scaleTier).order }
+            .forEach { if (chosen.size < 35) chosen.putIfAbsent(it.slug, it) }
+
+        // 4. 30 keyword / limb / room-relevant items matching user's question and active room
+        val tokens = question.lowercase()
+            .split(Regex("[^a-z0-9]+"))
+            .filter { it.length >= 3 }
+            .toSet()
+        val roomRelevant = nonStarters.sortedByDescending { el ->
+            var score = 0
+            val text = "${el.slug} ${el.name} ${el.tags.joinToString(" ")}".lowercase()
+            if (tokens.any { tok -> text.contains(tok) }) score += 10
+            if (text.contains("hand") || text.contains("mouth") || text.contains("feet") ||
+                text.contains("shoe") || text.contains("grunt") || text.contains("human") ||
+                text.contains("fish") || text.contains("star") || text.contains("earth")
+            ) score += 4
+            if (room == ForgeRoom.SOLAR_SYSTEM && el.scaleTier in setOf(ScaleTier.PLANET.id, ScaleTier.COSMIC.id)) score += 6
+            if (room == ForgeRoom.CIVILIZATION && el.scaleTier in setOf(ScaleTier.CIVILIZATION.id, ScaleTier.LIFE_TECH.id)) score += 6
+            if (room == ForgeRoom.CONCEPTS && el.scaleTier == ScaleTier.CONSCIOUSNESS.id) score += 6
+            score
+        }
+        roomRelevant.forEach { el ->
+            if (chosen.size < 60) chosen.putIfAbsent(el.slug, el)
+        }
+        return chosen.values.take(60)
+    }
+
     suspend fun consultCompanion(
         question: String,
         availableElements: List<DiscoveredElement>,
@@ -289,22 +373,29 @@ class AiSynthesisRepository {
         activeCondition: ForgeCondition,
         universe: UserUniverse,
         chamber: ForgeChamber = ForgeChamber.MATTER,
+        room: ForgeRoom = ForgeRoom.MAIN,
         activeWorld: WorldProfile = ForgeWorlds.DEFAULT_WORLD,
         interplanetaryUnlocked: Boolean = false,
         progression: ProgressionSnapshot? = null,
         sqlTelemetryDigest: String = "",
+        topUsedSlugs: List<String> = emptyList(),
         windowNumber: Int = 1,
         condensedBrief: String = "",
         recentTurns: List<com.example.model.NovaTurnRecord> = emptyList()
     ): Result<CompanionResponse> {
         return try {
             val userContext = SynthesisContextBuilder.fromUniverse(universe)
-            // Keep inventory sample compact when SQL digest already summarizes frequent elements
-            val inventoryList = availableElements.take(28).joinToString(", ") { it.name }
+            val curatedSlice = buildCuratedInventorySlice(
+                availableElements = availableElements,
+                question = question,
+                room = room,
+                topUsedSlugs = topUsedSlugs
+            )
+            val inventoryList = curatedSlice.joinToString(", ") { it.name }
             val dockedText = if (dockedReactants.isEmpty()) "empty" else dockedReactants.joinToString(" + ") { it.name }
             val staticCorners = CornerAnchor.entries.joinToString(", ") { it.label }
             val epochLine = progression?.let {
-                "Epoch: ${it.currentEpoch.shortLabel} (${it.currentEpoch.title}) | Max Slots: ${it.maxSlots} | Uncommon+:${it.uncommonPlusCount} Rare+:${it.rarePlusCount} | Next Goal: ${it.nextStepPrompt}"
+                "Epoch: ${it.currentEpoch.shortLabel} (${it.currentEpoch.title}) | Max Slots: ${it.maxSlots} | Uncommon+:${it.uncommonPlusCount} Rare+:${it.rarePlusCount} | Rooms Open: ${it.unlockedRooms().joinToString { r -> r.label }} | Founding Being: ${it.foundingSentientBeing?.name ?: "None yet"} | Next Goal: ${it.nextStepPrompt}"
             } ?: ""
             val sqlLine = sqlTelemetryDigest.takeIf { it.isNotBlank() }
                 ?.let { "\n$it" }
@@ -324,13 +415,17 @@ class AiSynthesisRepository {
             val prompt = """
 You are Nova, witty & insightful AI Lab Companion in AetherForge (Session Window #$windowNumber).
 PLAYER PROFILE CONTEXT:
-${userContext.toPromptBlock()}
+${userContext.toPromptBlock(SynthesisContextBuilder.computeLineageWeight(universe.activeEpoch, chamber, false))}
 $epochLine$sqlLine$handoffLine$historyLine
-Chamber: ${chamber.label} (${chamber.subtitle}) | Active World: ${activeWorld.name} | Interplanetary: ${if (interplanetaryUnlocked) "Unlocked" else "Locked"}
+Active Room: ${room.label} (${room.subtitle}) | Chamber: ${chamber.label} | Active World: ${activeWorld.name} | Interplanetary: ${if (interplanetaryUnlocked) "Unlocked" else "Locked"}
 Condition: ${activeCondition.label} | Crucible: $dockedText | Corners: $staticCorners
-Inventory sample: $inventoryList
-User asks: "${question.trim().take(240)}"
-Return JSON object with keys "reply" (1-2 rich conversational paragraphs separated by \n\n answering their question thoughtfully, weaving in their past discoveries and dry Hitchhiker's Guide cosmic wit when fitting) and "suggestions" (array of 1-3 objects with "title", "reactantNames" of length 2..${progression?.maxSlots ?: 3}, "recommendedCondition", "reason") using ONLY exact names from Inventory/Corners above.
+Curated Inventory Slice (${curatedSlice.size} of ${availableElements.size} discovered): $inventoryList
+User asks: "${question.trim().take(280)}"
+
+NOVA PERSONALITY & RULES:
+- Warm, science-savvy, and delightfully playful in Hitchhiker's Guide fashion.
+- If the user pitches a fun or weird uncrafted idea (including limbs & actions like Hands + Being -> Waving, Mouth + Caveman Grunts -> Yelling, or Fish + Feet + Shoes -> a Bipedal Fish that still has to swim because of gills, or 5-slot culinary/engineering chains like Flour + Eggs + Sugar + Water + Oven -> Cake), hype the idea, brainstorm how to reach the missing prerequisites, and suggest concrete next steps!
+- Return JSON object with "reply" (1-2 rich conversational paragraphs separated by \n\n) and "suggestions" (1-3 combos with "title", "reactantNames" of length 2..${progression?.maxSlots ?: 3}, "recommendedCondition", "reason"). Prefer exact names from the Curated Inventory Slice when giving one-click combos; if pitching a multi-step recipe requiring an uncrafted step, explain clearly in the reason.
             """.trimIndent()
 
             val rawJson = executeUnaryWithFallbacks(
@@ -478,31 +573,44 @@ Keep copy PG-13, crisp, and scientific-mysterious.
         condition: ForgeCondition,
         userContext: SynthesisUserContext,
         chamber: ForgeChamber,
+        room: ForgeRoom,
         activeWorld: WorldProfile,
         interplanetaryUnlocked: Boolean,
         progression: ProgressionSnapshot?,
         sqlHistoryDigest: String,
-        excludedResultName: String?
+        excludedResultName: String?,
+        isMutationUpdate: Boolean
     ): String {
+        val lineageWeight = SynthesisContextBuilder.computeLineageWeight(
+            activeEpoch = userContext.activeEpoch,
+            chamber = chamber,
+            isMutateVariant = isMutationUpdate
+        )
         val reactantDesc = reactants.joinToString(" + ") { el ->
             val worldTag = ForgeWorlds.extractWorldTag(el)?.let { " [world:$it]" }.orEmpty()
             val relicTag = if (el.tags.contains("relic") || el.tags.contains("upgrade")) " [ACHIEVEMENT RELIC]" else ""
-            val coinedTag = if (el.coinedByPlayer) " [COINED BY PLAYER]" else ""
+            val coinedTag = if (el.coinedByPlayer) " [MYTHICAL COINED BY PLAYER]" else ""
             "${el.name} (${el.scaleTier})$worldTag$relicTag$coinedTag"
         }
         val hasRelicUpgrade = reactants.any { it.tags.contains("relic") || it.tags.contains("upgrade") }
+        val roomLens = when (room) {
+            ForgeRoom.MAIN -> "Room MAIN: open infinite crucible — combine anything across physics, limbs/actions, chemistry, objects, places & concepts."
+            ForgeRoom.SOLAR_SYSTEM -> "Room SOLAR SYSTEM: emphasize orbital mechanics, thermal planetary formation (Torrid/Goldilocks/Cryo), moons, asteroids & stars."
+            ForgeRoom.CIVILIZATION -> "Room CIVILIZATION (seeded by ${progression?.foundingSentientBeing?.name ?: "Sentient Being"} on ${activeWorld.name}): grow tools, governance, weird laws, culinary/cultural crafts & cities from scratch."
+            ForgeRoom.CONCEPTS -> "Room WORDS & CONCEPTS (anchored by Caveman Grunts, Mind & Actions): synthesize gestures, emotions, limbs/actions (Waving, Yelling), jokes, philosophies & sciences."
+        }
         val chamberRule = when (chamber) {
-            ForgeChamber.MATTER -> "Chamber MATTER: favor physics, subatomic particles, chemistry (Carbon, Nitrogen, Oxygen, Water, Stone, Amino Acid, Architecture), alloys & electronics."
-            ForgeChamber.COSMOS -> "Chamber PLANETS: forge distinctive primordial planets (e.g. Earth, Ocean World, Volcanic World with scaleTier='planet'), moons, or stars."
-            ForgeChamber.LIFE_BIO -> "Chamber LIFE & BIO: evolve step-by-step on ${activeWorld.name}: Proto-Cell -> Plants/Algae, Fish -> Lizard -> Mammal -> Human; CHON (Carbon+Hydrogen+Nitrogen+Oxygen) -> Human; plus Hunting & Farming (scaleTier='life_tech')."
-            ForgeChamber.CIVILIZATION -> "Chamber CIVILIZATION on '${activeWorld.name}' (${activeWorld.biomeHint}): forge settlements, societies, governance, weird cultural concepts, tech & cities adapted to that world (scaleTier='civilization')."
-            ForgeChamber.CONSCIOUSNESS -> "Chamber MIND & EMOTION: consciousness, feelings, thoughts, dreams, philosophy, bureaucracy, and sensory life (e.g. Human+Oxygen->Breath; scaleTier='consciousness')."
-            ForgeChamber.MOVEMENT -> "Chamber MOVEMENT & KINEMATICS: locomotion, hunting/foraging strides, mechanics, velocity & metric distances in kilometers (km, km/h) (e.g. Human+Road->Walking or Kilometer)."
-            ForgeChamber.PARADOX -> "Chamber PARADOX: unstable superheavy elements decay down toward Lead (Pb, 82) with 'decay', or spark wild surreal emergent leaps ('emerge')."
+            ForgeChamber.MATTER -> "Chamber MATTER: favor physics, subatomic particles, chemistry (Carbon, Nitrogen, Oxygen, Water, Stone, Flour, Sugar, Oven, Architecture), alloys & electronics."
+            ForgeChamber.COSMOS -> "Chamber PLANETS: forge distinctive primordial planets (e.g. Earth, Ocean World, Volcanic World, Cryo Moon with scaleTier='planet'), moons, or stars."
+            ForgeChamber.LIFE_BIO -> "Chamber LIFE & BIO: evolve step-by-step on ${activeWorld.name}: Proto-Cell -> Plants/Algae, Fish -> Lizard -> Mammal -> Human; plus anatomy/limbs (Hands, Mouth, Feet, Eggs) and Hunting/Farming (scaleTier='life_tech')."
+            ForgeChamber.CIVILIZATION -> "Chamber CIVILIZATION on '${activeWorld.name}' (${activeWorld.biomeHint}): forge settlements, societies, governance, weird cultural concepts, culinary multi-step crafts (e.g. Cake), tech & cities adapted to that world (scaleTier='civilization')."
+            ForgeChamber.CONSCIOUSNESS -> "Chamber MIND & EMOTION: consciousness, words, actions (Waving, Yelling), feelings, philosophies, bureaucracy, and sensory life (e.g. Human+Oxygen->Breath; scaleTier='consciousness')."
+            ForgeChamber.MOVEMENT -> "Chamber MOVEMENT & KINEMATICS: locomotion, limbs in motion (Walking, Bipedal stride), velocity & metric distances in kilometers (km, km/h)."
+            ForgeChamber.PARADOX -> "Chamber PARADOX: unstable superheavy elements decay down toward Lead (Pb, 82) with 'decay', or spark wild surreal/mythical emergent leaps ('emerge') like Bipedal Fish in shoes."
         }
         val progressionGateLine = progression?.let {
             if (!it.planetaryCivReady) {
-                "\nPROGRESSION EPOCH: ${it.currentEpoch.shortLabel} (${it.currentEpoch.title}). Planetary Civilization is NOT established yet—keep scale realistic and grounded before Type I empires (do NOT output futuristic space empires unless Human+Architecture+Subsistence+Planet exist)."
+                "\nPROGRESSION EPOCH: ${it.currentEpoch.shortLabel} (${it.currentEpoch.title}). Planetary Civilization is NOT established yet—keep scale realistic before Type I empires (do NOT output futuristic space empires unless Human+Architecture+Subsistence+Planet exist)."
             } else {
                 "\nPROGRESSION EPOCH: ${it.currentEpoch.shortLabel} — Planetary Civilization achieved; wild cultural, scientific, geographical & absurd concepts are in full bloom."
             }
@@ -517,9 +625,11 @@ Keep copy PG-13, crisp, and scientific-mysterious.
         } else {
             ""
         }
-        val historyLine = sqlHistoryDigest.takeIf { it.isNotBlank() }
-            ?.let { "\nPLAYER HISTORY TELEMETRY:\n$it" }
-            .orEmpty()
+        val historyLine = if (lineageWeight >= 35 && sqlHistoryDigest.isNotBlank()) {
+            "\nPLAYER HISTORY TELEMETRY:\n$sqlHistoryDigest"
+        } else {
+            ""
+        }
         val mutationLine = if (!excludedResultName.isNullOrBlank()) {
             "\nMUTATE: Must NOT return '$excludedResultName'; pick a genuinely different result."
         } else {
@@ -530,31 +640,39 @@ Keep copy PG-13, crisp, and scientific-mysterious.
 AetherForge infinite synthesis:
 Inputs (${reactants.size} reactants): $reactantDesc
 Condition: ${condition.label} (${condition.shortHint})
+$roomLens
 $chamberRule$progressionGateLine$upgradeLine$crossWorldLine
-PLAYER UNIVERSE PROFILE (steer divergence & continuity to this player's unique world):
-${userContext.toPromptBlock()}$historyLine$mutationLine
+PLAYER UNIVERSE PROFILE:
+${userContext.toPromptBlock(lineageWeight)}$historyLine$mutationLine
 
 SYNTHESIS PHILOSOPHY:
 1. Science & Math Core: Ground physics, atomic, molecular, biological & metric km reactions in real science and SI units (km, km/h, K, MeV).
-2. Anything Goes: Every combination MUST yield something meaningful—from particles and molecules all the way to governance, bureaucracy, bizarre geography (e.g. 'State of Florida'), or unseen concepts nobody has ever coined before.
-3. Hitchhiker's Guide Wit: When reactants are weird, cross-domain, social, or paradoxical (especially Epoch III+ or Paradox Chamber), keep the name crisp (1-2 words) and write the lore with dry, deadpan Hitchhiker's Guide cosmic humor while still clearly defining what the thing actually is.
+2. Anything Goes + Actions & Limbs: Every combination MUST yield something meaningful—from particles, anatomy/limbs (Hands, Mouth, Feet), and everyday actions (Hands+Being->Waving, Mouth+Caveman Grunts->Yelling) to multi-step culinary/tech recipes (Flour+Eggs+Sugar+Water+Oven->Cake) or weird concepts (Fish+Feet+Shoes->Bipedal Fish who still has to swim because of gills!).
+3. Real-World Name vs Mythical Coinage: Set "isRealWorldConcept"=true for anything that already exists in real life (keep its true real-world name, e.g. 'Water', 'Cake', 'Waving', 'State of Florida'). Set "isRealWorldConcept"=false ONLY for brand-new mythical, whimsical, or never-before-existed concepts (e.g. 'Bipedal Fish', 'Chrono-Toast') so the player can coin a custom name.
+4. Hitchhiker's Guide Wit: Keep names crisp (1-3 words max) and write lore with dry, deadpan cosmic humor when pairs are weird or cross-domain.
 
 Return JSON object with keys:
-- "name": 1-2 crisp words ONLY (or 2-3 max for proper nouns like "State of Florida").
-- "symbol": short formula/symbol (e.g. "H₂O", "km", "42?", "Pb-82").
+- "name": 1-3 crisp words ONLY.
+- "symbol": short formula/symbol (e.g. "H₂O", "km", "Pb-82", "🐟👟").
 - "emoji": single emoji.
 - "scaleTier": one of ${ScaleTier.entries.joinToString(",") { it.id }}.
-- "direction": "ascend", "decay", or "emerge" ('decay' bounces unstable superheavy mass down toward Lead (82)).
-- "lore": 1 short paragraph (1-2 sentences, <= 170 chars) clearly defining what formed, why, and—when absurd—a dry cosmic punchline.
-- "byproduct": optional 1-2 word secondary output (e.g. "Kilometer", "Photon") or "".
-- "chain": optional cascade like "Ds-271 -> Ra -> Lead (82)" or "".
-- "topic": 1 lowercase thematic tag for Codex grouping (e.g. "fusion", "governance", "km", "florida", "paradox").
+- "direction": "ascend", "decay", or "emerge".
+- "lore": 1 short paragraph (1-2 sentences, <= 170 chars) clearly defining what formed and why.
+- "byproduct": optional 1-2 word secondary output or "".
+- "chain": optional arrow cascade like "Ds-271 -> Ra -> Lead (82)" or "".
+- "topic": 1 lowercase thematic tag (e.g. "fusion", "action", "limb", "food", "paradox").
+- "isRealWorldConcept": boolean (true for real existing concepts, false ONLY for brand-new mythical/never-existed inventions).
+- "detectorCharge": "positive", "neutral", or "negative".
+- "detectorMass": "light", "medium", or "heavy".
+- "showerIntensity": number in 0.2..1.0.
         """.trimIndent()
     }
 
     private fun parseFlatSynthesisJson(
         rawJson: String,
         chamber: ForgeChamber,
+        condition: ForgeCondition,
+        reactantCount: Int,
         activeWorld: WorldProfile
     ): SynthesisDraft {
         val clean = extractJsonObject(rawJson)
@@ -566,6 +684,7 @@ Return JSON object with keys:
         val scale = ScaleTier.fromId(root.optString("scaleTier", defaultScaleForChamber(chamber).id))
         val lore = root.optString("lore", "Synthesized inside the cosmic crucible.").trim().take(260)
             .ifBlank { "Synthesized inside the cosmic crucible." }
+        val isRealWorld = root.optBoolean("isRealWorldConcept", true)
 
         val directionRaw = root.optString("direction", "ascend")
         val direction = when (directionRaw) {
@@ -581,6 +700,7 @@ Return JSON object with keys:
         val baseTags = buildList {
             if (topicTag.isNotBlank()) add(topicTag)
             if (chamber == ForgeChamber.MOVEMENT) add("movement")
+            if (!isRealWorld) add("mythical")
             add(chamber.id)
             add(scale.id)
             if (direction == ReactionDirection.DECAY) add("decay")
@@ -594,14 +714,33 @@ Return JSON object with keys:
             baseTags.take(5)
         }
 
+        val slug = ForgeIds.slugify(name)
         val primary = SynthesizedItemDraft(
-            slug = ForgeIds.slugify(name),
+            slug = slug,
             name = name,
             symbolOrFormula = symbol,
             emoji = emoji,
             scaleTier = scale,
             lore = lore,
-            tags = finalTags
+            tags = finalTags,
+            isRealWorldConcept = isRealWorld
+        )
+
+        val fallbackTelemetry = DetectorTelemetry.deterministicFor(
+            slug = slug,
+            direction = direction,
+            condition = condition,
+            reactantCount = reactantCount
+        )
+        val parsedTelemetry = DetectorTelemetry(
+            charge = if (root.has("detectorCharge")) DetectorCharge.fromId(root.optString("detectorCharge")) else fallbackTelemetry.charge,
+            massClass = if (root.has("detectorMass")) DetectorMassClass.fromId(root.optString("detectorMass")) else fallbackTelemetry.massClass,
+            showerIntensity = if (root.has("showerIntensity")) {
+                root.optDouble("showerIntensity", fallbackTelemetry.showerIntensity.toDouble()).toFloat().coerceIn(0.2f, 1.0f)
+            } else {
+                fallbackTelemetry.showerIntensity
+            },
+            primarySlugSeed = fallbackTelemetry.primarySlugSeed
         )
 
         val byproductRaw = root.optString("byproduct", "").trim().take(40)
@@ -619,7 +758,8 @@ Return JSON object with keys:
                     emoji = if (direction == ReactionDirection.DECAY) "☢️" else "✨",
                     scaleTier = bpScale,
                     lore = "Secondary byproduct emitted during the formation of $name.",
-                    tags = listOf("byproduct")
+                    tags = listOf("byproduct"),
+                    isRealWorldConcept = true
                 )
             )
         } else {
@@ -637,7 +777,8 @@ Return JSON object with keys:
             byproducts = byproducts,
             chainSteps = chainSteps,
             reactionDirection = direction,
-            reactionExplanation = lore
+            reactionExplanation = lore,
+            detectorTelemetry = parsedTelemetry
         )
     }
 

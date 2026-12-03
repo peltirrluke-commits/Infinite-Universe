@@ -330,3 +330,43 @@ test("GlobalElementStat: first discoverer create, +1 increment only, tamper & un
   );
   await assertFails(aliceDb.collection("globalElements").get());
 });
+
+test("GlobalRecipeStat: create with count 1, +1 increment, immutable guard, delete denied", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const ts = pastDate(2000);
+
+  const validRecipeStat = {
+    primarySlug: "bipedal_fish",
+    primaryName: "Bipedal Fish",
+    ingredientNames: ["Fish", "Feet", "Shoes"],
+    roomId: "main",
+    craftCount: 1,
+    firstDiscovererUid: ALICE_UID,
+    firstDiscovererName: "Dr. Alice",
+    createdAt: ts,
+    updatedAt: ts,
+  };
+
+  await assertSucceeds(
+    aliceDb.collection("globalRecipes").doc("feet__fish__shoes__ambient").set(validRecipeStat)
+  );
+  await assertSucceeds(
+    bobDb.collection("globalRecipes").doc("feet__fish__shoes__ambient").get()
+  );
+  await assertSucceeds(
+    bobDb.collection("globalRecipes").doc("feet__fish__shoes__ambient").update({
+      craftCount: 2,
+      updatedAt: pastDate(300),
+    })
+  );
+  await assertFails(
+    bobDb.collection("globalRecipes").doc("feet__fish__shoes__ambient").update({
+      craftCount: 5,
+      updatedAt: pastDate(200),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("globalRecipes").doc("feet__fish__shoes__ambient").delete()
+  );
+});

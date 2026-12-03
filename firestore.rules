@@ -73,7 +73,9 @@ service cloud.firestore {
              data.recipeFormula is string && data.recipeFormula.size() <= 180 &&
              data.reactionDirection is string && isValidDirection(data.reactionDirection) &&
              data.starter is bool &&
-             (!('coinedByPlayer' in data) || data.coinedByPlayer is bool);
+             (!('coinedByPlayer' in data) || data.coinedByPlayer is bool) &&
+             (!('isRealWorldConcept' in data) || data.isRealWorldConcept is bool) &&
+             (!('discoveredByName' in data) || (data.discoveredByName is string && data.discoveredByName.size() <= 64));
     }
 
     function isValidCraftRecipe(data) {
@@ -96,7 +98,19 @@ service cloud.firestore {
              data.emoji is string && data.emoji.size() >= 1 && data.emoji.size() <= 16 &&
              data.scaleTier is string && isValidScaleTier(data.scaleTier) &&
              data.discoveryCount is int && data.discoveryCount >= 1 &&
-             data.firstDiscovererUid is string && data.firstDiscovererUid.size() >= 1 && data.firstDiscovererUid.size() <= 128;
+             data.firstDiscovererUid is string && data.firstDiscovererUid.size() >= 1 && data.firstDiscovererUid.size() <= 128 &&
+             (!('firstDiscovererName' in data) || (data.firstDiscovererName is string && data.firstDiscovererName.size() <= 64)) &&
+             (!('isRealWorldConcept' in data) || data.isRealWorldConcept is bool);
+    }
+
+    function isValidGlobalRecipe(data) {
+      return data.primarySlug is string && isValidId(data.primarySlug) &&
+             data.primaryName is string && data.primaryName.size() >= 1 && data.primaryName.size() <= 80 &&
+             data.ingredientNames is list && data.ingredientNames.size() >= 2 && data.ingredientNames.size() <= 5 &&
+             data.roomId is string && data.roomId in ['main', 'solar_system', 'civilization', 'concepts'] &&
+             data.craftCount is int && data.craftCount >= 1 &&
+             data.firstDiscovererUid is string && data.firstDiscovererUid.size() >= 1 && data.firstDiscovererUid.size() <= 128 &&
+             (!('firstDiscovererName' in data) || (data.firstDiscovererName is string && data.firstDiscovererName.size() <= 64));
     }
 
     match /users/{userId} {
@@ -156,7 +170,8 @@ service cloud.firestore {
                          ]) &&
                          incoming().keys().hasOnly([
                            'name', 'symbolOrFormula', 'emoji', 'scaleTier', 'lore',
-                           'tags', 'recipeFormula', 'reactionDirection', 'starter', 'coinedByPlayer', 'discoveredAt'
+                           'tags', 'recipeFormula', 'reactionDirection', 'starter',
+                           'coinedByPlayer', 'isRealWorldConcept', 'discoveredByName', 'discoveredAt'
                          ]) &&
                          incoming().discoveredAt is timestamp && incoming().discoveredAt <= request.time &&
                          isValidDiscoveredElement(incoming());
@@ -228,7 +243,8 @@ service cloud.firestore {
                        ]) &&
                        incoming().keys().hasOnly([
                          'name', 'symbolOrFormula', 'emoji', 'scaleTier',
-                         'discoveryCount', 'firstDiscovererUid', 'createdAt', 'updatedAt'
+                         'discoveryCount', 'firstDiscovererUid', 'firstDiscovererName',
+                         'isRealWorldConcept', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
                        incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
@@ -256,6 +272,43 @@ service cloud.firestore {
                            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt'])
                          )
                        );
+
+      allow delete: if false;
+    }
+
+    match /globalRecipes/{comboKey} {
+      allow get: if isSignedIn() && isValidId(comboKey);
+      allow list: if isSignedIn() && resource.data.firstDiscovererUid == request.auth.uid;
+
+      allow create: if isSignedIn() &&
+                       isValidId(comboKey) &&
+                       incoming().firstDiscovererUid == request.auth.uid &&
+                       incoming().craftCount == 1 &&
+                       incoming().keys().hasAll([
+                         'primarySlug', 'primaryName', 'ingredientNames', 'roomId',
+                         'craftCount', 'firstDiscovererUid', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'primarySlug', 'primaryName', 'ingredientNames', 'roomId',
+                         'craftCount', 'firstDiscovererUid', 'firstDiscovererName',
+                         'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt is timestamp && incoming().createdAt <= request.time &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       isValidGlobalRecipe(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(comboKey) &&
+                       isValidGlobalRecipe(incoming()) &&
+                       incoming().primarySlug == existing().primarySlug &&
+                       incoming().primaryName == existing().primaryName &&
+                       incoming().ingredientNames == existing().ingredientNames &&
+                       incoming().roomId == existing().roomId &&
+                       incoming().firstDiscovererUid == existing().firstDiscovererUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+                       incoming().craftCount == existing().craftCount + 1 &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['craftCount', 'updatedAt']);
 
       allow delete: if false;
     }

@@ -7,4 +7,9 @@
     <string name="nav_forge">Forge</string>
     <string name="nav_codex">Codex</string>
     <string name="cosmic_lens">Cosmic Lens</string>
+    <string name="room_main">Main Room</string>
+    <string name="room_solar_system">Solar System</string>
+    <string name="room_civilization">Civilization</string>
+    <string name="room_concepts">Words &amp; Concepts</string>
+    <string name="sandbox_telemetry_badge">Sandbox Mode (Unattested Build)</string>
 </resources>

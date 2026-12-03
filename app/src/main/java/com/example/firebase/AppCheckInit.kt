@@ -102,3 +102,17 @@ private fun installRecaptchaProvider(context: Context): Boolean {
         false
     }
 }
+
+fun isUnattestedSandboxBuild(context: Context): Boolean {
+    if (!BuildConfig.DEBUG) return false
+    return try {
+        val persistenceKey = FirebaseApp.getInstance().persistenceKey
+        val metaPrefs = context.getSharedPreferences(APP_CHECK_META_PREFS, Context.MODE_PRIVATE)
+        val hasInjectedToken = metaPrefs.getBoolean("$HAS_INJECTED_TOKEN_PREFIX$persistenceKey", false)
+        val resId = context.resources.getIdentifier(RECAPTCHA_SITE_KEY_RES, "string", context.packageName)
+        val hasRecaptcha = resId != 0 && context.getString(resId).isNotBlank()
+        !hasInjectedToken && !hasRecaptcha
+    } catch (_: Exception) {
+        true
+    }
+}
